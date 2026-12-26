@@ -1,0 +1,16 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.idea/
+node_modules/
+frontend/dist/
+backend/static/
+data/
+.env
+
+*.log
+.env.*
+!.env.example
+*.sqlite
+*.sqlite-*

@@ -1,0 +1,55 @@
+from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.outputs import ChatGeneration, ChatResult
+from langchain_google_genai import ChatGoogleGenerativeAI
+from backend.scenarios import SCENARIOS
+
+class ScriptedChatModel(BaseChatModel):
+    """Replay a tool sequence to exercise the real agent runtime without API charges."""
+    scenario: str = "basic"
+
+    @property
+    def _llm_type(self):
+        return "lab-scripted"
+
+    def bind_tools(self, tools, **kwargs):
+        names = [(t.get("function", {}).get("name", "") if isinstance(t, dict)
+                  else getattr(t, "name", None) or getattr(t, "__name__", "")) for t in tools]
+        return self.bind(lab_tools=names, **kwargs)
+
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+        names = kwargs.get("lab_tools", [])
+        # Count tool results since the latest user input. Each step is a real tool call.
+        start = max((i for i, m in enumerate(messages) if isinstance(m, HumanMessage)), default=-1)
+        index = sum(m.type == "tool" for m in messages[start + 1:])
+        steps = SCENARIOS.get(self.scenario, [])
+        if "OrderReport" in names and not any(m.type == "tool" for m in messages[start + 1:]):
+            answer = AIMessage(content="", tool_calls=[{"name": "OrderReport",
+                "args": {"order_id": "ORD-100", "status": "processing", "explanation": "Sample report"},
+                "id": "report-1", "type": "tool_call"}])
+        elif self.scenario == "parallel" and index == 0 and "calculate" in names:
+            # One model message can contain multiple tool calls.
+            answer = AIMessage(content="", tool_calls=[
+                {"name": name, "args": args, "id": f"parallel-{i}", "type": "tool_call"}
+                for i, (name, args) in enumerate(steps)])
+        elif index < len(steps) and steps[index][0] in names:
+            name, args = steps[index]
+            answer = AIMessage(content="", tool_calls=[{"name": name, "args": args,
+                "id": f"lab-call-{index}", "type": "tool_call"}])
+        elif not steps and isinstance(messages[-1], HumanMessage) and "calculate" in names and messages and "calculat" in str(messages[-1].content).lower():
+            answer = AIMessage(content="", tool_calls=[{"name": "calculate", "args": {"a":12,"b":8},
+                "id":"lab-call-calc", "type":"tool_call"}])
+        elif not steps and isinstance(messages[-1], HumanMessage) and "get_order" in names and messages and "order" in str(messages[-1].content).lower():
+            answer = AIMessage(content="", tool_calls=[{"name":"get_order", "args":{"order_id":"ORD-100"},
+                "id":"lab-call-order", "type":"tool_call"}])
+        else:
+            answer = AIMessage(content="Scenario complete. Inspect the tool messages and state for results.")
+        return ChatResult(generations=[ChatGeneration(message=answer)])
+
+def create_model(config):
+    if config.mode == "scripted":
+        return ScriptedChatModel(scenario=config.scenario)
+    if not config.api_key:
+        raise ValueError("Enter a Gemini API key in Configuration.")
+    return ChatGoogleGenerativeAI(model=config.model, google_api_key=config.api_key.get_secret_value(),
+                                  temperature=config.temperature, max_tokens=config.max_tokens)

@@ -1,0 +1,22 @@
+[project]
+name = "deep-agents-internals-lab"
+version = "0.1.0"
+requires-python = ">=3.11,<3.14"
+dependencies = [
+  "deepagents>=0.5.2,<1", "langchain-google-genai>=4,<5",
+  "langchain-mcp-adapters>=0.1,<1", "mcp>=1.9,<2",
+  "fastapi>=0.115,<1", "uvicorn>=0.30,<1", "aiosqlite>=0.20,<1",
+  "langgraph-checkpoint-sqlite>=2,<4", "pytest>=8,<10", "pytest-asyncio>=0.24,<2"
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+markers = ["live: requires a Gemini API key"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["backend*", "experiments*"]
