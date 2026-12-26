@@ -1,7 +1,11 @@
 import asyncio
 import uuid
 from collections import deque
+from contextlib import nullcontext
 from dataclasses import dataclass, field
+from pathlib import Path
+from backend.config import TraceOptions
+from backend.debugging.deep_trace import TraceLog, TraceScope, boundary_sink
 from backend.debugging.inspectors import safe_json, graph_info
 from backend.middleware.observe import event_sink
 from backend.agents.factory import build_agent
@@ -16,6 +20,7 @@ class Run:
     sequence: int = 0
     status: str = "running"
     task: asyncio.Task | None = None
+    trace: TraceLog | None = None
 
     def record(self, event):
         self.sequence += 1
@@ -28,6 +33,7 @@ class Lab:
         self.sessions = {}
         self.runs = {}
         self.active_threads = set()
+        self.trace_dir = Path(__file__).resolve().parents[1] / "data" / "traces"
 
     async def configure(self, config):
         remote = []
@@ -42,13 +48,22 @@ class Lab:
         self.sessions[sid] = (config, agent)
         return {"session_id": sid, "warnings": warnings, "graph": graph_info(agent)}
 
-    def start(self, sid, thread, payload):
+    def start(self, sid, thread, payload, trace_options=None):
         if sid not in self.sessions:
             raise KeyError("Unknown session")
         # Serialize runs for a checkpoint thread to avoid conflicting writes.
         if thread in self.active_threads:
             raise ValueError("This thread already has an active run")
         run = Run(uuid.uuid4().hex, sid, thread)
+        options = trace_options or TraceOptions()
+        if options.enabled:
+            config = self.sessions[sid][0]
+            secret = config.api_key.get_secret_value() if config.api_key else ""
+            try:
+                run.trace = TraceLog(self.trace_dir / (run.id + ".jsonl"), options, [secret],
+                                     {"run_id": run.id, "thread_id": thread, "options": options.model_dump()})
+            except OSError as exc:
+                run.record({"type": "trace_warning", "message": "Cannot create trace: " + type(exc).__name__})
         self.runs[run.id] = run
         self.active_threads.add(thread)
         run.task = asyncio.create_task(self.execute(run, payload))
@@ -57,18 +72,30 @@ class Lab:
     async def execute(self, run, payload):
         config, agent = self.sessions[run.session_id]
         token = event_sink.set(run.record)
+        trace_token = boundary_sink.set(run.trace)
         cfg = {"configurable": {"thread_id": run.thread_id}, "recursion_limit": config.recursion_limit}
+        interrupted = False
         try:
-            # Native graph events retain their namespace and mode for inspection.
-            async for ns, mode, data in agent.astream(payload, config=cfg,
-                    stream_mode=["updates", "values", "messages"], subgraphs=True):
-                if mode == "messages":
-                    message, metadata = data
-                    run.record({"type": "message", "namespace": ns,
-                                "data": message, "metadata": metadata})
-                else:
-                    run.record({"type": mode, "namespace": ns, "data": data})
-            run.status = "interrupted" if any(e.get("type") == "updates" and "__interrupt__" in str(e.get("data", {})) for e in run.events) else "finished"
+            with TraceScope(run.trace) if run.trace else nullcontext():
+                # Preserve native graph namespaces and stream modes.
+                modes = ["updates", "values", "messages"]
+                if run.trace:
+                    modes += ["tasks", "checkpoints", "tools", "custom"]
+                async for ns, mode, data in agent.astream(payload, config=cfg,
+                        stream_mode=modes, subgraphs=True):
+                    if mode == "updates" and isinstance(data, dict) and "__interrupt__" in data:
+                        interrupted = True
+                    if run.trace:
+                        run.trace.record("graph_" + mode, {"namespace": ns, "data": data})
+                    if mode not in ("updates", "values", "messages"):
+                        continue
+                    if mode == "messages":
+                        message, metadata = data
+                        run.record({"type": "message", "namespace": ns,
+                                    "data": message, "metadata": metadata})
+                    else:
+                        run.record({"type": mode, "namespace": ns, "data": data})
+            run.status = "interrupted" if interrupted else "finished"
         except asyncio.CancelledError:
             run.status = "cancelled"
         except Exception as exc:
@@ -76,6 +103,10 @@ class Lab:
             run.status = "error"
             run.record({"type": "error", "error": type(exc).__name__})
         finally:
+            boundary_sink.reset(trace_token)
             event_sink.reset(token)
             self.active_threads.discard(run.thread_id)
+            if run.trace:
+                run.trace.close()
+                run.record({"type": "trace_status", "status": run.trace.status()})
             run.record({"type": "end", "status": run.status})

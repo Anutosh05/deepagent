@@ -1,5 +1,6 @@
 import asyncio
 import json
+import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 import aiosqlite
@@ -15,6 +16,7 @@ from langgraph.types import Command
 from backend.config import SessionConfig, RunRequest, ResumeRequest
 from backend.runtime import Lab
 from backend.debugging.inspectors import safe_json, source_map
+from backend.debugging.deep_trace import TraceArchive
 from backend.mcp.client import discover_tools
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -89,6 +91,9 @@ def create_app():
     async def configure(config: SessionConfig):
         try:
             return await app.state.lab.configure(config)
+        except ValueError as exc:
+            # Provider validation messages here contain no submitted credentials.
+            raise HTTPException(400, detail="Invalid model configuration. Check endpoint, deployment and API version.") from exc
         except Exception as exc:
             raise HTTPException(400, detail="Configuration failed: " + type(exc).__name__) from exc
 
@@ -104,7 +109,7 @@ def create_app():
     async def run(req: RunRequest):
         try:
             rid = app.state.lab.start(req.session_id, req.thread_id,
-                                      {"messages": [{"role": "user", "content": req.message}]})
+                                      {"messages": [{"role": "user", "content": req.message}]}, req.trace)
             return {"run_id": rid}
         except (KeyError, ValueError) as exc:
             raise HTTPException(400, str(exc)) from exc
@@ -113,7 +118,7 @@ def create_app():
     async def resume(req: ResumeRequest):
         try:
             return {"run_id": app.state.lab.start(req.session_id, req.thread_id,
-                                                   Command(resume={"decisions": req.decisions}))}
+                                                   Command(resume={"decisions": req.decisions}), req.trace)}
         except (KeyError, ValueError) as exc:
             raise HTTPException(400, str(exc)) from exc
 
@@ -143,6 +148,54 @@ def create_app():
         if run.task and not run.task.done():
             run.task.cancel()
         return {"ok": True}
+
+    def get_trace(rid):
+        if not re.fullmatch(r"[0-9a-f]{32}", rid):
+            raise HTTPException(404, "Trace not found")
+        lab = app.state.lab
+        run = lab.runs.get(rid)
+        if run and run.trace:
+            return run.trace
+        path = lab.trace_dir / (rid + ".jsonl")
+        if not path.exists() or not path.with_suffix(".json").exists():
+            raise HTTPException(404, "Trace not found")
+        if not hasattr(lab, "trace_archives"):
+            lab.trace_archives = {}
+        if rid not in lab.trace_archives:
+            try:
+                archive = TraceArchive(path)
+            except (OSError, ValueError):
+                raise HTTPException(500, "Trace archive could not be read")
+            if len(lab.trace_archives) >= 4:
+                lab.trace_archives.pop(next(iter(lab.trace_archives)))
+            lab.trace_archives[rid] = archive
+        return lab.trace_archives[rid]
+
+    @app.get("/api/traces")
+    async def traces():
+        lab = app.state.lab
+        rows = {r.id: r.trace.status() for r in reversed(list(lab.runs.values())) if r.trace}
+        if lab.trace_dir.exists():
+            for path in sorted(lab.trace_dir.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)[:100]:
+                try:
+                    manifest = json.loads(path.read_text(encoding="utf-8"))
+                    rows.setdefault(manifest["run_id"], manifest)
+                except (OSError, ValueError, KeyError):
+                    continue
+        return list(rows.values())[:100]
+
+    @app.get("/api/traces/{rid}")
+    async def trace_page(rid: str, after: int = 0, limit: int = 100, kind: str = "", query: str = ""):
+        if after < 0 or not 1 <= limit <= 500 or len(query) > 200 or len(kind) > 80:
+            raise HTTPException(400, "Invalid trace page")
+        return await asyncio.to_thread(get_trace(rid).page, after, limit, kind, query)
+
+    @app.get("/api/traces/{rid}/download")
+    async def trace_download(rid: str):
+        trace = get_trace(rid)
+        if not trace.status()["closed"]:
+            raise HTTPException(409, "Wait for the run to finish before downloading")
+        return FileResponse(trace.path, media_type="application/x-ndjson", filename=rid + ".jsonl")
 
     @app.get("/api/threads/{thread}/history")
     async def history(thread: str):

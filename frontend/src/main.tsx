@@ -1,67 +1,15 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useLayoutEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { ReactFlow, Background, type Node, type Edge } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import "./style.css";
+import "./dark.css";
+import { type Graph, type EventRow, type Config, initial, guides, groups, controls, middlewareInfo, tabs, tabHelp } from "./catalog";
+import { Icon, Info, InfoDialog, Field, type HelpTopic } from "./ui";
+import { fieldHelp, getTopic } from "./help";
+import { Documentation, experimentTopic } from "./Documentation";
+import { TraceSettings, TraceInspector, defaultTrace, type TraceOptions } from "./TraceInspector";
 
-type Graph = {nodes: string[]; edges: {source: string; target: string; conditional: boolean}[]; mermaid: string};
-type EventRow = {seq: number; type: string; namespace?: string[]; data?: unknown; status?: string; [key: string]: unknown};
-type Config = {scenario: string; api_key: string; model: string; mode: "scripted" | "gemini"; temperature: number; max_tokens: number; recursion_limit: number; system_prompt: string; tools: string[]; middleware: string[]; compiled: boolean; structured: boolean; subagents: boolean; approvals: boolean; memory: boolean; skills: boolean; backend: "state" | "store"};
-const initial: Config = {
-  scenario:"basic", api_key:"", model:"gemini-2.5-flash", mode:"scripted", temperature:0,
-  max_tokens:2048, recursion_limit:40, system_prompt:"You are a helpful order management assistant.",
-  tools:["local"], middleware:["observe"], compiled:false, structured:false, subagents:false,
-  approvals:false, memory:false, skills:false, backend:"state"
-};
-type Guide = {title:string; group:string; about:string; prompt:string; watch:string; mcp?:boolean};
-const guides: Record<string, Guide> = {
-  basic:{title:"1 · Start an agent",group:"Start here",about:"See how a request enters and leaves the agent.",prompt:"Hello, introduce yourself.",watch:"Timeline shows model activity and the final response."},
-  calculator:{title:"2 · Call a tool",group:"Start here",about:"Follow a model asking a Python function to multiply numbers.",prompt:"Calculate 12 times 8.",watch:"Select the tool_request event, then inspect updates for the result 96."},
-  parallel:{title:"3 · Parallel tools",group:"Start here",about:"See two tool calls requested in one model response.",prompt:"Calculate 3 × 4 and 5 × 6.",watch:"Compare the two tool-call IDs and their results."},
-  planning:{title:"Plan with todos",group:"Agent capabilities",about:"See the built-in todo tool update agent state.",prompt:"Plan a review of an order.",watch:"Open State and find the todos field."},
-  files:{title:"Read and write files",group:"Agent capabilities",about:"Explore the agent's virtual files in its thread state.",prompt:"Write a note and read it back.",watch:"Look for write_file and read_file in the timeline."},
-  memory:{title:"Load memory instructions",group:"Agent capabilities",about:"Load AGENTS.md instructions into the agent prompt.",prompt:"What instructions are available?",watch:"Use a breakpoint in the SDK memory middleware to inspect the loaded instructions."},
-  skills:{title:"Discover skills",group:"Agent capabilities",about:"Load the order-review skill metadata.",prompt:"Review an order.",watch:"Inspect the skills middleware in PyCharm to see how skills are discovered."},
-  store:{title:"Share stored files",group:"Agent capabilities",about:"Write and read a file through the shared in-memory store route.",prompt:"Store a shared note.",watch:"Inspect file tool calls and try another thread in the same backend process."},
-  routing:{title:"Route backend paths",group:"Agent capabilities",about:"Route /memories/ to a store while other paths use thread state.",prompt:"Write a memory note.",watch:"Step into CompositeBackend to see how the path selects a backend."},
-  large:{title:"Manage long context",group:"Agent capabilities",about:"Generate a large tool result and enable a low-threshold summarization middleware.",prompt:"Generate a large sample result.",watch:"Inspect the tool result and subsequent messages. Summarization needs enough messages to trigger."},
-  structured:{title:"Return structured data",group:"Agent capabilities",about:"Validate a response against an OrderReport schema.",prompt:"Return a report for ORD-100.",watch:"Find structured_response in the final state."},
-  compiled:{title:"Delegate to a graph",group:"Delegation",about:"Call a separately compiled LangGraph review node.",prompt:"Ask the reviewer to review a report.",watch:"Look for the task call and child graph namespace."},
-  order:{title:"Look up an order",group:"MCP server",about:"Call an order tool over the local MCP protocol.",prompt:"Look up order ORD-100.",watch:"Set a breakpoint in backend/mcp/server.py at get_order.",mcp:true},
-  knowledge:{title:"Search knowledge",group:"MCP server",about:"Search the sample knowledge base through MCP.",prompt:"Search the shipping policy.",watch:"Inspect search_documents arguments and result.",mcp:true},
-  delegation:{title:"Delegate to a subagent",group:"Delegation",about:"Let the supervisor invoke a research subagent.",prompt:"Delegate a review of ORD-100.",watch:"Inspect task calls and child namespaces in Timeline.",mcp:true},
-  approval:{title:"Approve a write",group:"MCP server",about:"Pause before creating a sample support ticket.",prompt:"Create a ticket to review the order.",watch:"After the interrupt, open Approvals and approve or reject.",mcp:true},
-  retry:{title:"Retry a failure",group:"MCP server",about:"Try a tool that fails once with retry middleware enabled.",prompt:"Run the transient failure tool.",watch:"Inspect tool_request and error handling in the MCP server.",mcp:true},
-  filter:{title:"Filter visible tools",group:"Advanced",about:"Hide the create_ticket tool from the model request.",prompt:"Look up order ORD-100.",watch:"Inspect model_request to see the filtered tool list.",mcp:true},
-  full:{title:"Full pipeline",group:"Advanced",about:"Combine planning, MCP, files, delegation and approval.",prompt:"Review ORD-100 and create a ticket.",watch:"Follow the full timeline through the approval interrupt.",mcp:true}
-};
-const groups = ["Start here","Agent capabilities","Delegation","MCP server","Advanced"];
-const controls = [
-  ["structured","Structured response","Validate the final answer against an order report schema."],
-  ["subagents","Research subagent","Allow delegation to a separate agent."],
-  ["compiled","Compiled subagent","Add a small compiled LangGraph reviewer."],
-  ["approvals","Human approval","Pause create_ticket until you decide."],
-  ["memory","Memory instructions","Load AGENTS.md from the reference directory."],
-  ["skills","Skills","Discover reusable SKILL.md instructions."]
-] as const;
-const middlewareInfo: Record<string,string> = {
-  observe:"Record custom model and tool hooks in Timeline.",
-  retry:"Retry tools that raise errors.",
-  filter:"Hide create_ticket from the model's tool list.",
-  summarize:"Compact message history after a low message threshold."
-};
-const tabs = ["Timeline","Graph","State","Middleware","MCP","Checkpoints","Approvals","Sources","Inventory"];
-const tabHelp: Record<string,string> = {
-  Timeline:"Every observed event in order. Select one to inspect its details.",
-  Graph:"The compiled graph structure. Edges describe possible routes.",
-  State:"Message and state updates emitted by LangGraph. Select an update to inspect it.",
-  Middleware:"Hooks observed by the lab's custom middleware. SDK hooks can be inspected in PyCharm.",
-  MCP:"Inspect the separate MCP server or call a read-only tool directly.",
-  Checkpoints:"Load saved snapshots for the thread ID above.",
-  Approvals:"Resume a paused action with a decision. The number of decisions must match the pending actions.",
-  Sources:"Find installed Python source files and line numbers for breakpoints.",
-  Inventory:"List middleware classes and package versions installed in the backend environment."
-};
 async function api(path:string, body?:unknown, method="POST") {
   const r = await fetch("/api"+path,{method:body===undefined?"GET":method,
     headers:{"Content-Type":"application/json"},body:body===undefined?undefined:JSON.stringify(body)});
@@ -69,13 +17,30 @@ async function api(path:string, body?:unknown, method="POST") {
   if (!r.ok) throw new Error(typeof data.detail==="string"?data.detail:JSON.stringify(data.detail??data));
   return data;
 }
-function GraphView({graph}:{graph:Graph|null}) {
+type Theme = "light"|"dark";
+function readTheme():Theme {
+  try { return localStorage.getItem("deep-agents-theme")==="dark"?"dark":"light"; }
+  catch { return "light"; }
+}
+function GraphView({graph,theme}:{graph:Graph|null; theme:Theme}) {
   if (!graph) return <p>Save a configuration to build the graph.</p>;
   const nodes:Node[] = graph.nodes.map((id,i)=>({id,data:{label:id},position:{x:(i%3)*210,y:Math.floor(i/3)*110}}));
   const edges:Edge[] = graph.edges.map((e,i)=>({id:String(i),source:e.source,target:e.target,label:e.conditional?"conditional":""}));
-  return <div className="graph"><ReactFlow nodes={nodes} edges={edges} fitView><Background/></ReactFlow></div>;
+  return <div className="graph"><ReactFlow nodes={nodes} edges={edges} colorMode={theme} fitView><Background/></ReactFlow></div>;
 }
 function App() {
+  const [theme,setTheme] = useState<Theme>(readTheme);
+  useLayoutEffect(()=>{
+    document.documentElement.dataset.theme=theme;
+    try { localStorage.setItem("deep-agents-theme",theme); } catch { /* Storage may be unavailable. */ }
+  },[theme]);
+  useEffect(()=>{
+    const sync=(event:StorageEvent)=>{
+      if(event.key==="deep-agents-theme"||event.key===null) setTheme(readTheme());
+    };
+    window.addEventListener("storage",sync);
+    return ()=>window.removeEventListener("storage",sync);
+  },[]);
   const [config,setConfig] = useState(initial);
   const [presets,setPresets] = useState<Record<string,Partial<Config>>>({});
   const [sid,setSid] = useState("");
@@ -85,6 +50,8 @@ function App() {
   const [events,setEvents] = useState<EventRow[]>([]);
   const [selected,setSelected] = useState<EventRow|null>(null);
   const [run,setRun] = useState("");
+  const [traceRun,setTraceRun] = useState("");
+  const [trace,setTrace] = useState<TraceOptions>(defaultTrace);
   const [busy,setBusy] = useState(false);
   const [saving,setSaving] = useState(false);
   const [notice,setNotice] = useState("");
@@ -95,6 +62,11 @@ function App() {
   const [mcpArgs,setMcpArgs] = useState('{"order_id":"ORD-100"}');
   const [filter,setFilter] = useState("");
   const [dirty,setDirty] = useState(true);
+  const [view,setView] = useState<"Configure"|"Run"|"Inspect"|"Docs">("Configure");
+  const [help,setHelp] = useState<HelpTopic|null>(null);
+  const [search,setSearch] = useState("");
+  const [collapsed,setCollapsed] = useState<string[]>(groups.slice(1));
+  const [mobileCatalog,setMobileCatalog] = useState(false);
   useEffect(()=>{api("/presets").then(setPresets).catch(e=>setNotice("Cannot reach backend: "+String(e)));},[]);
   const guide = guides[config.scenario] ?? guides.basic;
   function change<K extends keyof Config>(key:K,value:Config[K]) {
@@ -102,10 +74,17 @@ function App() {
   }
   function choose(name:string) {
     if (!presets[name]) return;
-    setConfig(c=>({...initial,...presets[name],api_key:c.api_key,mode:c.mode,model:c.model}));
+    setConfig(c=>({...initial,...presets[name],api_key:c.api_key,mode:c.mode,model:c.model,
+      azure_endpoint:c.azure_endpoint,azure_deployment:c.azure_deployment,azure_api_style:c.azure_api_style,azure_auth:c.azure_auth,
+      azure_api_version:c.azure_api_version,azure_send_temperature:c.azure_send_temperature}));
     setPrompt((guides[name]??guides.basic).prompt);
     setDirty(true); setNotice("Experiment selected. Build the agent to apply these settings.");
     setEvents([]); setSelected(null); setGraph(null); setExtra(null);
+    setRun(""); setTraceRun("");
+    setView("Configure");
+    setCollapsed(c=>c.filter(g=>g!==guides[name]?.group));
+    setMobileCatalog(false);
+    setSearch("");
   }
   async function save() {
     setSaving(true);
@@ -115,18 +94,23 @@ function App() {
       setSid(result.session_id); setGraph(result.graph); setDirty(false);
       setNotice(result.warnings.join(" ") || "Agent built successfully. Run the example below.");
       setTab("Timeline"); setEvents([]); setSelected(null);
+      setRun(""); setTraceRun("");
+      setView("Run");
       return true;
     } catch(e) {setNotice("Could not build agent: "+String(e)); return false;}
     finally {setSaving(false);}
   }
   function listen(id:string) {
     setRun(id); setEvents([]); setSelected(null); setBusy(true); setTab("Timeline");
+    setTraceRun(trace.enabled?id:"");
     const stream = new EventSource("/api/runs/"+id+"/events");
     stream.onmessage = ev=>{
       const row:EventRow=JSON.parse(ev.data);
       setEvents(old=>[...old,row]);
+      if(row.type==="trace_warning") setNotice(String(row.message));
       if (row.type==="end") {
         stream.close(); setBusy(false);
+        if(row.status==="interrupted") {setTab("Approvals");setView("Inspect");}
         setNotice(row.status==="interrupted"?"Paused for approval. Open Approvals to continue.":"Run "+(row.status||"complete")+". Explore the events below.");
       }
     };
@@ -135,13 +119,13 @@ function App() {
   async function start() {
     try {
       if (dirty || !sid) {setNotice("Build the agent with the current settings first.");return;}
-      const r=await api("/runs",{session_id:sid,thread_id:thread,message:prompt}); listen(r.run_id);
+      const r=await api("/runs",{session_id:sid,thread_id:thread,message:prompt,trace}); listen(r.run_id);
     } catch(e) {setNotice(String(e));}
   }
   async function resume(type?:string) {
     try {
       const d=type?{type}:JSON.parse(decision);
-      const r=await api("/resume",{session_id:sid,thread_id:thread,decisions:[d]}); listen(r.run_id);
+      const r=await api("/resume",{session_id:sid,thread_id:thread,decisions:[d],trace}); listen(r.run_id);
     } catch(e) {setNotice(String(e));}
   }
   async function inspect(path:string) {
@@ -151,78 +135,181 @@ function App() {
     try {
       if (sid) await fetch("/api/sessions/"+sid,{method:"DELETE"});
       setSid(""); change("api_key",""); setGraph(null); setEvents([]); setSelected(null);
+      setRun(""); setTraceRun("");
       setNotice("Session and credentials cleared.");
     } catch(e) {setNotice(String(e));}
   }
-  return <main>
-    <header><div><span className="eyebrow">INTERACTIVE LEARNING LAB</span><h1>Deep Agents Lab</h1>
-      <p>Choose an experiment, run it, then explore what happened inside the agent.</p></div>
-      <span className={"badge "+(!dirty&&sid?"ready":"")}>{!dirty&&sid?"Agent ready":"Setup needed"}</span></header>
-    <div className="layout">
-      <aside className="catalog"><h2>1. Choose an experiment</h2><p>Start with the first three. Each preset configures the agent for you.</p>
-        {groups.map(group=><div className="group" key={group}><h3>{group}</h3>
-          {Object.entries(guides).filter(([,g])=>g.group===group).map(([id,g])=>
-            <button key={id} className={"preset "+(config.scenario===id?"chosen":"")} disabled={busy||!presets[id]} onClick={()=>choose(id)}>
-              <strong>{g.title}</strong><span>{g.about}</span>{g.mcp&&<em>Requires MCP server</em>}
-            </button>)}
-        </div>)}
+  const info=(key:string)=><Info topic={getTopic(key)} onOpen={setHelp}/>;
+  const field=(label:string,key:string,child:React.ReactElement<{id?:string}>,hint?:string)=>
+    <Field label={label} topic={fieldHelp(key)} onHelp={setHelp} hint={hint}>{child}</Field>;
+  const sectionHead=(icon:string,title:string,description:string,key:string)=>
+    <div className="section-head"><span className="section-icon"><Icon name={icon}/></span>
+      <div><div className="heading-line"><h2>{title}</h2>{info(key)}</div><p>{description}</p></div></div>;
+  const toggle=(key:string,title:string,description:string,checked:boolean,update:(v:boolean)=>void)=>
+    <div className="toggle-row" key={key}><label><input type="checkbox" checked={checked} onChange={e=>update(e.target.checked)}/>
+      <span><strong>{title}</strong><small>{description}</small></span></label>{info(key)}</div>;
+  const selectMode=(mode:Config["mode"])=>{setConfig(c=>({...c,mode,api_key:c.mode===mode?c.api_key:""}));setDirty(true);};
+  const ready=Boolean(sid&&!dirty);
+
+  function renderInspector() {
+    const visible=events.filter(e=>e.type.toLowerCase().includes(filter.toLowerCase())&&
+      (tab==="Timeline"||(tab==="State"?["values","updates"].includes(e.type):["before_model","after_model","model_request","tool_request","tool_finished"].includes(e.type))));
+    return <section className="panel inspector">
+      {sectionHead("activity","Execution inspector","Explore the runtime, state and connected tools.","inspect")}
+      {busy&&<button className="outline-button" onClick={()=>api("/runs/"+run+"/cancel",{}).catch(e=>setNotice(String(e)))}>Cancel run</button>}
+      <nav className="inspector-nav" aria-label="Inspection views">{tabs.map(t=><div key={t} className={"inspect-tab "+(tab===t?"selected":"")}>
+        <button aria-current={tab===t?"page":undefined} onClick={()=>{setTab(t);setExtra(null);setSelected(null);setFilter("");}}>{t}</button>{info(t)}
+      </div>)}</nav>
+      <div className="inspect-heading"><div className="heading-line"><h3>{tab}</h3>{info(tab)}</div>
+        <p>{tabHelp[tab]}</p></div>
+      {tab==="Deep trace"&&<TraceInspector runId={traceRun} busy={busy} onHelp={setHelp}/>}
+      {tab==="Graph"&&<GraphView graph={graph} theme={theme}/>}
+      {["Timeline","State","Middleware"].includes(tab)&&<>
+        {field("Filter events","Timeline",<input placeholder="Filter by event type" value={filter} onChange={e=>setFilter(e.target.value)}/>)}
+        <div className="event-split"><div className="event-list">
+          {visible.map(e=><button className={"event-row "+(selected?.seq===e.seq?"selected":"")} key={e.seq} onClick={()=>setSelected(e)}>
+            <span className="event-seq">{String(e.seq).padStart(2,"0")}</span><span><strong>{e.type}</strong><small>{e.namespace?.join(" / ")||"Root graph"}</small></span></button>)}
+          {!visible.length&&<div className="empty-state"><Icon name="activity" size={24}/><strong>No matching events</strong><p>Run an agent or change the filter to see events.</p></div>}
+        </div><div className="payload"><span className="eyebrow">EVENT PAYLOAD</span><pre>{selected?JSON.stringify(selected,null,2):"Select an event to inspect its payload."}</pre></div></div>
+      </>}
+      {tab==="MCP"&&<>
+        <div className="action-buttons"><button className="primary" onClick={()=>inspect("/mcp/tools")}>List tools</button><button className="outline-button" onClick={()=>inspect("/mcp/protocol")}>List resources & prompts</button></div>
+        {field("Read-only tool name","mcp",<input value={mcpName} onChange={e=>setMcpName(e.target.value)}/>)}
+        {field("Arguments as JSON","mcp",<input value={mcpArgs} onChange={e=>setMcpArgs(e.target.value)}/>)}
+        <button className="primary" onClick={async()=>{try{setExtra(await api("/mcp/invoke",{name:mcpName,arguments:JSON.parse(mcpArgs)}));}catch(e){setExtra(String(e));}}}>Call tool</button>
+      </>}
+      {tab==="Checkpoints"&&<button className="primary" onClick={()=>inspect("/threads/"+encodeURIComponent(thread)+"/history")}>Load thread history</button>}
+      {tab==="Sources"&&<button className="primary" onClick={()=>inspect("/sources")}>Find source locations</button>}
+      {tab==="Inventory"&&<button className="primary" onClick={()=>inspect("/inventory")}>Inspect installed SDK</button>}
+      {tab==="Approvals"&&<>
+        <div className="callout warning"><Icon name="info" size={18}/><p>Review the pending action in State before submitting a decision.</p></div>
+        <div className="action-buttons"><button className="primary" disabled={!ready||busy} onClick={()=>resume("approve")}>Approve</button>
+          <button className="outline-button" disabled={!ready||busy} onClick={()=>resume("reject")}>Reject</button></div>
+        <details className="custom-decision"><summary>Custom decision JSON</summary>
+          {field("Decision","Approvals",<input value={decision} onChange={e=>setDecision(e.target.value)}/>)}
+          <button className="primary" disabled={!ready||busy} onClick={()=>resume()}>Submit decision</button></details>
+      </>}
+      {extra!==null&&<pre className="result-json">{typeof extra==="string"?extra:JSON.stringify(extra,null,2)}</pre>}
+    </section>;
+  }
+
+  return <div className="app-shell">
+    <header className="topbar">
+      <div className="brand"><span className="brand-mark"><Icon name="logo" size={25}/></span>
+        <div><strong>Deep Agents</strong><span>Lab workspace</span></div></div>
+      <div className="top-actions"><span className="local-status"><span className={"status-dot "+(Object.keys(presets).length?"online":"")}/>{Object.keys(presets).length?"Local workspace":"Connecting"}</span>
+        <button className="outline-button theme-toggle" aria-label="Dark mode" aria-pressed={theme==="dark"}
+          title={theme==="dark"?"Switch to light mode":"Switch to dark mode"} onClick={()=>setTheme(t=>t==="dark"?"light":"dark")}>
+          <Icon name={theme==="dark"?"sun":"moon"} size={17}/><span>Dark mode</span></button>
+        <button className="outline-button" onClick={()=>setView(view==="Docs"?"Configure":"Docs")}><Icon name="book" size={17}/> Documentation</button></div>
+    </header>
+    {view==="Docs"?<Documentation onBack={()=>setView("Configure")}/>:<div className="workspace">
+      <aside className={"sidebar "+(mobileCatalog?"mobile-open":"")}>
+        <button className="mobile-catalog-toggle" aria-expanded={mobileCatalog} onClick={()=>setMobileCatalog(v=>!v)}>
+          <Icon name="grid" size={18}/><span>Experiments <small>{guide.title}</small></span><Icon name={mobileCatalog?"down":"chevron"} size={17}/>
+        </button>
+        <div className="sidebar-heading"><span className="eyebrow">WORKSPACE</span><div className="heading-line"><h2>Experiments</h2>{info("workspace")}</div></div>
+        <div className="search-box"><Icon name="search" size={17}/><input aria-label="Search experiments" placeholder="Search experiments" value={search} onChange={e=>setSearch(e.target.value)}/></div>
+        <div className="catalog-list">{groups.map(group=>{
+          const entries=Object.entries(guides).filter(([,g])=>g.group===group&&(g.title+" "+g.about).toLowerCase().includes(search.toLowerCase()));
+          const open=Boolean(search)||!collapsed.includes(group);
+          return entries.length>0&&<div className="catalog-group" key={group}>
+            <button className="group-toggle" aria-expanded={open} onClick={()=>setCollapsed(c=>c.includes(group)?c.filter(x=>x!==group):[...c,group])}>
+              <span>{group}</span><Icon name={open?"down":"chevron"} size={15}/></button>
+            {open&&<div className="group-items">{entries.map(([id,g])=><div className={"experiment-row "+(config.scenario===id?"active":"")} key={id}>
+              <button className="experiment-select" disabled={busy||!presets[id]} onClick={()=>choose(id)}><span className="item-dot"/><span>{g.title}</span></button>
+              <Info topic={experimentTopic(id)} onOpen={setHelp}/>
+            </div>)}</div>}
+          </div>;
+        })}
+        {search&&!Object.values(guides).some(g=>(g.title+" "+g.about).toLowerCase().includes(search.toLowerCase()))&&<p className="empty-search">No matching experiments.</p>}</div>
+        <div className="sidebar-foot"><Icon name="layers" size={17}/><span>Deep Agents learning lab</span></div>
       </aside>
-      <section>
-        <article className="hero"><span className="eyebrow">CURRENT EXPERIMENT</span><h2>{guide.title}</h2>
-          <p>{guide.about}</p><div className="hint"><strong>What to look for</strong><p>{guide.watch}</p></div>
-          {guide.mcp&&<div className="warning">Start <code>run_mcp_server.py</code> in a second PyCharm debug session before building.</div>}
-        </article>
-        <article><h2>2. Choose a model</h2><p>Scripted mode makes predictable tool calls for learning. Gemini lets the model decide what to do and uses your API quota.</p>
-          <div className="choices">{(["scripted","gemini"] as const).map(m=><button key={m} disabled={busy} className={config.mode===m?"chosen":"secondary"} onClick={()=>change("mode",m)}>{m==="scripted"?"Scripted · recommended":"Gemini API"}</button>)}</div>
-          {config.mode==="gemini"&&<div className="fields"><label>Gemini API key <small>Kept in memory for this session.</small><input type="password" autoComplete="off" value={config.api_key} onChange={e=>change("api_key",e.target.value)}/></label>
-          <label>Model ID <small>Use a model available to your key.</small><input value={config.model} onChange={e=>change("model",e.target.value)}/></label></div>}
-          <details><summary>Advanced settings · full control</summary>
-            <p>Change these to explore the harness. Build again after changing settings.</p>
-            <div className="fields"><label>Temperature <small>Response randomness for Gemini.</small><input type="number" min="0" max="2" step=".1" value={config.temperature} onChange={e=>change("temperature",Number(e.target.value))}/></label>
-            <label>Max output tokens <small>Upper limit for a model response.</small><input type="number" min="128" max="32768" value={config.max_tokens} onChange={e=>change("max_tokens",Number(e.target.value))}/></label>
-            <label>Graph recursion limit <small>Maximum graph steps before stopping.</small><input type="number" min="5" max="200" value={config.recursion_limit} onChange={e=>change("recursion_limit",Number(e.target.value))}/></label>
-            <label>Storage backend <small>Thread state or state with a shared /memories/ route.</small><select value={config.backend} onChange={e=>change("backend",e.target.value as Config["backend"])}><option value="state">Thread state</option><option value="store">State + shared store</option></select></label></div>
-            <label>System prompt <small>Instructions passed to the agent.</small><textarea value={config.system_prompt} onChange={e=>change("system_prompt",e.target.value)}/></label>
-            <h3>Agent capabilities</h3><div className="checks">{controls.map(([key,title,desc])=><label className="check" key={key}><input type="checkbox" checked={config[key]} onChange={e=>change(key,e.target.checked)}/><span><strong>{title}</strong><small>{desc}</small></span></label>)}</div>
-            <h3>Tool sources</h3>{(["local","mcp"] as const).map(k=><label className="check" key={k}><input type="checkbox" checked={config.tools.includes(k)} onChange={e=>change("tools",e.target.checked?[...config.tools,k]:config.tools.filter(x=>x!==k))}/><span><strong>{k==="local"?"Python tools":"MCP tools"}</strong><small>{k==="local"?"Functions inside the backend.":"Tools on the server at port 8001."}</small></span></label>)}
-            <h3>Middleware</h3>{Object.entries(middlewareInfo).map(([k,d])=><label className="check" key={k}><input type="checkbox" checked={config.middleware.includes(k)} onChange={e=>change("middleware",e.target.checked?[...config.middleware,k]:config.middleware.filter(x=>x!==k))}/><span><strong>{k}</strong><small>{d}</small></span></label>)}
-          </details>
-          <div className="actions"><button disabled={busy||saving} onClick={save}>{saving?"Building…":"Build agent"}</button><button className="secondary" disabled={busy||saving} onClick={clear}>Clear session</button></div>
-        </article>
-        <article><h2>3. Run the example</h2><p>A thread ID groups messages and checkpoints. Use a new ID for an independent run.</p>
-          <label>Thread ID<input value={thread} disabled={busy} onChange={e=>setThread(e.target.value)}/></label>
-          <label>Message to the agent<textarea value={prompt} onChange={e=>setPrompt(e.target.value)}/></label>
-          <small>Scripted mode follows the preset's tool sequence. Gemini responds to your message.</small>
-          <div className="actions"><button disabled={!sid||dirty||busy||saving} onClick={start}>Run agent</button>
-          <button className="secondary" disabled={!busy} onClick={()=>api("/runs/"+run+"/cancel",{}).catch(e=>setNotice(String(e)))}>Cancel run</button></div>
-          {dirty&&<small>Build the agent after changing settings.</small>}
-          <div className="status" role="status">{notice||"Choose an experiment and build the agent to begin."}</div>
-        </article>
-        <article><h2>4. Explore the execution</h2><p>Use Timeline first. The other views explain specific parts of the run.</p>
-          <nav>{tabs.map(t=><button key={t} className={tab===t?"chosen":"secondary"} onClick={()=>{setTab(t);setExtra(null);setSelected(null);setFilter("");}}>{t}</button>)}</nav>
-          <div className="hint"><strong>{tab}</strong><p>{tabHelp[tab]}</p></div>
-          {tab==="Graph"&&<GraphView graph={graph}/>}
-          {["Timeline","State","Middleware"].includes(tab)&&<>
-            <label>Filter events<input placeholder="For example: tool or updates" value={filter} onChange={e=>setFilter(e.target.value)}/></label>
-            <div className="split"><div className="events">
-              {events.filter(e=>e.type.includes(filter)&&(tab==="Timeline"||(tab==="State"?["values","updates"].includes(e.type):["before_model","after_model","model_request","tool_request","tool_finished"].includes(e.type)))).map(e=>
-              <button className={"event "+(selected?.seq===e.seq?"chosen":"")} key={e.seq} onClick={()=>setSelected(e)}><strong>{e.seq} · {e.type}</strong><small>{e.namespace?.join(" / ")}</small></button>)}
-              {!events.length&&<p>Run an agent to see events here.</p>}</div>
-              <div><small>EVENT DETAILS</small><pre>{selected?JSON.stringify(selected,null,2):"Select an event on the left."}</pre></div></div></>}
-          {tab==="MCP"&&<><div className="actions"><button onClick={()=>inspect("/mcp/tools")}>List tools</button><button className="secondary" onClick={()=>inspect("/mcp/protocol")}>List resources & prompts</button></div>
-            <label>Read-only tool name<input value={mcpName} onChange={e=>setMcpName(e.target.value)}/></label><label>Arguments as JSON<input value={mcpArgs} onChange={e=>setMcpArgs(e.target.value)}/></label>
-            <button onClick={async()=>{try{setExtra(await api("/mcp/invoke",{name:mcpName,arguments:JSON.parse(mcpArgs)}));}catch(e){setExtra(String(e));}}}>Call tool</button></>}
-          {tab==="Checkpoints"&&<button onClick={()=>inspect("/threads/"+encodeURIComponent(thread)+"/history")}>Load thread history</button>}
-          {tab==="Sources"&&<button onClick={()=>inspect("/sources")}>Find source locations</button>}
-          {tab==="Inventory"&&<button onClick={()=>inspect("/inventory")}>Inspect installed SDK</button>}
-          {tab==="Approvals"&&<><p>Check the pending action in the last state update before choosing a decision.</p>
-            <div className="actions"><button disabled={!sid||dirty||busy} onClick={()=>resume("approve")}>Approve</button>
-            <button className="secondary" disabled={!sid||dirty||busy} onClick={()=>resume("reject")}>Reject</button></div>
-            <details><summary>Custom decision JSON</summary><label>Decision<input value={decision} onChange={e=>setDecision(e.target.value)}/></label><button disabled={!sid||dirty||busy} onClick={()=>resume()}>Submit decision</button></details></>}
-          {extra!==null&&<pre>{JSON.stringify(extra,null,2)}</pre>}
-        </article>
-      </section>
-    </div>
-  </main>;
+      <main className="main-area">
+        <div className="breadcrumb"><Icon name="grid" size={15}/><span>Workspace</span><Icon name="chevron" size={14}/><span>{guide.group}</span></div>
+        <div className="page-heading"><div><div className="eyebrow">EXPERIMENT STUDIO</div>
+          <div className="heading-line"><h1>{guide.title}</h1><Info topic={experimentTopic(config.scenario)} onOpen={setHelp}/></div>
+          <p className="lead">{guide.about}</p></div>
+          <span className={"state-pill "+(busy?"running":ready?"ready":"")}><span className="status-dot"/>{busy?"Running":ready?"Agent ready":"Setup needed"}</span>
+        </div>
+        <nav className="stage-nav" aria-label="Workspace views">{(["Configure","Run","Inspect"] as const).map((v,i)=>
+          <button key={v} aria-current={view===v?"page":undefined} className={view===v?"selected":""} onClick={()=>setView(v)}>
+            <Icon name={["sliders","play","activity"][i]} size={18}/>{v}</button>)}</nav>
+        {notice&&<div className="notice" role="status"><Icon name="info" size={18}/><span>{notice}</span>
+          <button className="icon-button" aria-label="Dismiss status" onClick={()=>setNotice("")}><Icon name="close" size={16}/></button></div>}
+        {view==="Configure"&&<div className="view-content">
+          <section className="panel">
+            {sectionHead("cpu","Model configuration","Select the model that will power this experiment.","configure")}
+            <div className="provider-grid">{([
+              ["scripted","terminal","Scripted","Local · No API key"],
+              ["gemini","bolt","Gemini","Google AI API"],
+              ["azure","cloud","Azure OpenAI","Azure deployment"]
+            ] as const).map(([mode,icon,title,sub])=><div key={mode} className={"provider "+(config.mode===mode?"selected":"")}>
+              <button className="provider-select" disabled={busy} aria-pressed={config.mode===mode} onClick={()=>selectMode(mode)}>
+                <span className="provider-icon"><Icon name={icon} size={21}/></span><span className="radio-mark"/>
+                <strong>{title}</strong><small>{sub}</small>
+              </button><Info topic={fieldHelp(mode)} onOpen={setHelp}/>
+            </div>)}</div>
+            <div className="callout"><Icon name="info" size={18}/><div><strong>{config.mode==="scripted"?"Local scripted model":"Live provider"}</strong>
+              <p>{config.mode==="scripted"?"Replays the preset’s tool sequence. No external model calls are made.":"Requests are sent to your configured provider and may incur charges."}</p></div></div>
+            {config.mode==="azure"&&<div className="field-grid provider-fields">
+              {field("Resource endpoint","azure_endpoint",<input placeholder="https://my-resource.openai.azure.com" value={config.azure_endpoint} onChange={e=>change("azure_endpoint",e.target.value)}/>)}
+              {field("Deployment name","azure_deployment",<input value={config.azure_deployment} onChange={e=>change("azure_deployment",e.target.value)}/>)}
+              {field("Authentication","azure_auth",<select value={config.azure_auth} onChange={e=>{setConfig(c=>({...c,azure_auth:e.target.value as Config["azure_auth"],api_key:""}));setDirty(true);}}><option value="key">API key</option><option value="entra">Microsoft Entra ID</option></select>)}
+              {config.azure_auth==="key"&&field("Azure API key","api_key",<input type="password" autoComplete="off" value={config.api_key} onChange={e=>change("api_key",e.target.value)}/>)}
+              {field("API format","azure_api_style",<select value={config.azure_api_style} onChange={e=>change("azure_api_style",e.target.value as Config["azure_api_style"])}><option value="v1">Azure v1</option><option value="dated">Dated API</option></select>)}
+              {config.azure_api_style==="dated"&&field("API version","azure_api_version",<input placeholder="2024-10-21" value={config.azure_api_version} onChange={e=>change("azure_api_version",e.target.value)}/>)}
+              {toggle("azure_send_temperature","Send temperature","Enable only if the deployment supports it.",config.azure_send_temperature,v=>change("azure_send_temperature",v))}
+            </div>}
+            {config.mode==="gemini"&&<div className="field-grid provider-fields">
+              {field("Gemini API key","api_key",<input type="password" autoComplete="off" value={config.api_key} onChange={e=>change("api_key",e.target.value)}/>)}
+              {field("Model ID","model",<input value={config.model} onChange={e=>change("model",e.target.value)}/>)}
+            </div>}
+          </section>
+          <section className="panel advanced-panel">
+            <div className="advanced-info"><Info topic={{title:"Advanced settings",summary:"Customize model limits, storage, capabilities, tools and middleware.",details:["Changes take effect after building the agent again. Use the preset defaults for a first experiment."]}} onOpen={setHelp}/></div>
+            <details><summary><span className="section-icon neutral"><Icon name="sliders"/></span><span className="summary-text"><strong>Advanced settings</strong><small>Model limits, capabilities, tools and middleware</small></span><Icon name="down" size={18}/></summary>
+              <div className="advanced-body">
+                <div className="field-grid">
+                  {field("Temperature","temperature",<input type="number" min="0" max="2" step=".1" value={config.temperature} onChange={e=>change("temperature",Number(e.target.value))}/>)}
+                  {field("Max output tokens","max_tokens",<input type="number" min="128" max="32768" value={config.max_tokens} onChange={e=>change("max_tokens",Number(e.target.value))}/>)}
+                  {field("Graph recursion limit","recursion_limit",<input type="number" min="5" max="200" value={config.recursion_limit} onChange={e=>change("recursion_limit",Number(e.target.value))}/>)}
+                  {field("Storage backend","backend",<select value={config.backend} onChange={e=>change("backend",e.target.value as Config["backend"])}><option value="state">Thread state</option><option value="store">State + shared store</option></select>)}
+                </div>
+                {field("System prompt","system_prompt",<textarea value={config.system_prompt} onChange={e=>change("system_prompt",e.target.value)}/>)}
+                <h3>Agent capabilities</h3>
+                {controls.map(([key,title,desc])=>toggle(key,title,desc,config[key],v=>change(key,v)))}
+                <h3>Tool sources</h3>
+                {(["local","mcp"] as const).map(k=>toggle(k,k==="local"?"Python tools":"MCP tools",k==="local"?"Functions inside the backend.":"Tools on the server at port 8001.",config.tools.includes(k),v=>change("tools",v?[...config.tools,k]:config.tools.filter(x=>x!==k))))}
+                <h3>Middleware</h3>
+                {Object.entries(middlewareInfo).map(([k,d])=>toggle(k,k[0].toUpperCase()+k.slice(1),d,config.middleware.includes(k),v=>change("middleware",v?[...config.middleware,k]:config.middleware.filter(x=>x!==k))))}
+              </div>
+            </details>
+          </section>
+          {guide.mcp&&<div className="callout warning"><Icon name="info" size={18}/><p>Start <code>run_mcp_server.py</code> before building this experiment.</p></div>}
+          <div className="action-bar"><div><strong>Build configuration</strong><small>{ready?"Current agent is ready to run.":"Compile the agent with the selected settings."}</small></div>
+            <div className="action-buttons"><button className="outline-button" disabled={busy||saving} onClick={clear}>Clear session</button>{info("clear")}
+              <button className="primary" disabled={busy||saving} onClick={save}><Icon name="layers" size={17}/>{saving?"Building…":"Build agent"}</button>{info("build")}</div></div>
+        </div>}
+        {view==="Run"&&<div className="view-content"><section className="panel">
+          {sectionHead("play","Run an experiment","Send a message to the configured agent.","run")}
+          <div className="callout"><Icon name="info" size={18}/><div><strong>Suggested message</strong><p>{guide.prompt}</p></div></div>
+          {field("Thread ID","thread",<input value={thread} disabled={busy} onChange={e=>setThread(e.target.value)}/>,"Reuse an ID to continue its checkpoint history.")}
+          {field("Message to the agent","message",<textarea value={prompt} disabled={busy} onChange={e=>setPrompt(e.target.value)}/>)}
+          <div className="action-buttons">
+            <button className="primary" disabled={!ready||busy||saving} onClick={()=>{setView("Inspect");void start();}}><Icon name="play" size={16}/> Run agent</button>
+            <button className="outline-button" disabled={!busy} onClick={()=>api("/runs/"+run+"/cancel",{}).catch(e=>setNotice(String(e)))}>Cancel run</button>
+            <button className="text-button" onClick={()=>setView("Configure")}>Edit configuration</button>
+          </div>
+          {!ready&&<p className="muted">Build the current configuration before running.</p>}
+        </section><TraceSettings value={trace} onChange={setTrace} onHelp={setHelp}/></div>}
+        {view==="Inspect"&&<div className="view-content">
+          {renderInspector()}
+        </div>}
+      </main>
+    </div>}
+    {help&&<InfoDialog topic={help} onClose={()=>setHelp(null)}/>}
+  </div>;
 }
+
 createRoot(document.getElementById("root")!).render(<App/>);

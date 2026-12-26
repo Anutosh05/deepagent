@@ -6,6 +6,7 @@ from deepagents.backends import FilesystemBackend, CompositeBackend, StateBacken
 from backend.models import create_model
 from backend.tools.local import local_tools
 from backend.middleware.observe import ObserveMiddleware
+from backend.middleware.deep_observe import DeepObserveMiddleware
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -16,6 +17,9 @@ def build_agent(config, checkpointer=None, store=None, remote_tools=()):
     if "mcp" in config.tools:
         tools.extend(remote_tools)
     middleware = []
+    # Recent Deep Agents versions leave todo planning to explicit middleware.
+    from langchain.agents.middleware import TodoListMiddleware
+    middleware.append(TodoListMiddleware())
     if "observe" in config.middleware:
         middleware.append(ObserveMiddleware())
     if "retry" in config.middleware:
@@ -33,6 +37,8 @@ def build_agent(config, checkpointer=None, store=None, remote_tools=()):
             async def awrap_model_call(self, request, handler):
                 return await handler(request.override(tools=[t for t in request.tools if t.name != "create_ticket"]))
         middleware.append(ReadOnlyTools())
+    # Inactive unless a run explicitly enables deep tracing.
+    middleware.append(DeepObserveMiddleware())
     kwargs = dict(model=model, tools=tools, system_prompt=config.system_prompt,
                   middleware=middleware, checkpointer=checkpointer)
     if store is not None:

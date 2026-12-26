@@ -46,9 +46,50 @@ class ScriptedChatModel(BaseChatModel):
             answer = AIMessage(content="Scenario complete. Inspect the tool messages and state for results.")
         return ChatResult(generations=[ChatGeneration(message=answer)])
 
+def azure_base_endpoint(value: str) -> str:
+    """Validate an Azure resource root before sending a credential to it."""
+    from urllib.parse import urlsplit
+    parsed = urlsplit(value.strip())
+    suffixes = (".openai.azure.com", ".services.ai.azure.com",
+                ".openai.azure.us", ".openai.azure.cn")
+    host = (parsed.hostname or "").lower()
+    if (parsed.scheme != "https" or not any(host.endswith(s) for s in suffixes)
+            or parsed.username or parsed.password or parsed.port
+            or parsed.query or parsed.fragment or parsed.path not in ("", "/")):
+        raise ValueError("Enter an HTTPS Azure resource root, such as https://my-resource.openai.azure.com")
+    return f"https://{host}"
+
+
+def create_azure_model(config):
+    if not config.azure_deployment.strip() or (config.azure_auth == "key" and not config.api_key):
+        raise ValueError("Azure deployment and authentication are required.")
+    endpoint = azure_base_endpoint(config.azure_endpoint)
+    if config.azure_api_style == "dated" and not config.azure_api_version.strip():
+        raise ValueError("A dated API version is required for the legacy endpoint.")
+    from langchain_openai import ChatOpenAI, AzureChatOpenAI
+    common = {"max_tokens": config.max_tokens, "timeout": 60, "max_retries": 2,
+              "temperature": config.temperature if config.azure_send_temperature else None}
+    if config.azure_auth == "entra":
+        from azure.identity import DefaultAzureCredential, get_bearer_token_provider
+        provider = get_bearer_token_provider(DefaultAzureCredential(),
+            "https://cognitiveservices.azure.com/.default")
+        common["api_key" if config.azure_api_style == "v1" else "azure_ad_token_provider"] = provider
+    else:
+        common["api_key"] = config.api_key.get_secret_value()
+    if config.azure_api_style == "v1":
+        return ChatOpenAI(model=config.azure_deployment.strip(),
+                          base_url=endpoint + "/openai/v1/",
+                          use_responses_api=False, **common)
+    return AzureChatOpenAI(azure_endpoint=endpoint,
+        azure_deployment=config.azure_deployment.strip(),
+        api_version=config.azure_api_version.strip(), **common)
+
+
 def create_model(config):
     if config.mode == "scripted":
         return ScriptedChatModel(scenario=config.scenario)
+    if config.mode == "azure":
+        return create_azure_model(config)
     if not config.api_key:
         raise ValueError("Enter a Gemini API key in Configuration.")
     return ChatGoogleGenerativeAI(model=config.model, google_api_key=config.api_key.get_secret_value(),

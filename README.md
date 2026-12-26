@@ -1,21 +1,70 @@
 # Deep Agents Internals Lab
 
-A local Python and React workbench for studying Deep Agents, LangChain, LangGraph and MCP. Use scripted scenarios for repeatable debugging or enter a Gemini API key in the dashboard.
+A local Python and React workbench for studying Deep Agents, LangChain,
+LangGraph and MCP with scripted, Gemini and Azure OpenAI models.
 
-## Setup on Windows
+## First-time setup on another Windows machine
 
-Install Python 3.12 and Node.js with npm. Open the project in PyCharm Community.
+Install Python 3.12, Node.js LTS (including npm), and Git. Open CMD and
+verify the tools are available.
 
-    .\scripts\setup.ps1
-    .\scripts\deploy_frontend.ps1
+    py -3.12 --version
+    node --version
+    npm --version
+    git --version
 
-Select .venv\Scripts\python.exe as the PyCharm interpreter. Right-click run_backend.py and choose Debug. Open http://127.0.0.1:8000.
+Clone the repository and enter the project folder.
 
-For MCP experiments, debug run_mcp_server.py in a second session. It listens on 127.0.0.1:8001. Save the dashboard configuration again after starting the server if discovery previously failed.
+    git clone https://github.com/Anutosh05/deepagent.git
+    cd deepagent
 
-No environment file is required for normal use. Gemini credentials are held in memory for the configured session. Use Clear session to remove them. The browser retains the input until cleared or the page closes. This is a local development application and should not be exposed to the internet.
+Create a fresh virtual environment and install the Python dependencies.
+The virtual environment is generated on each machine.
+
+    py -3.12 -m venv .venv
+    .venv\Scripts\python.exe -m pip install -r requirements.txt
+
+Build the React dashboard and copy it into the backend's static directory.
+
+    powershell -ExecutionPolicy Bypass -File scripts\deploy_frontend.ps1
+
+Start the backend from the project folder.
+
+    .venv\Scripts\python.exe run_backend.py
+
+Open http://127.0.0.1:8000 in your browser. For MCP experiments, open a
+second CMD window in the same project folder and run
+
+    .venv\Scripts\python.exe run_mcp_server.py
+
+In PyCharm Community, select `.venv\Scripts\python.exe` as the interpreter
+and debug `run_backend.py`. Debug `run_mcp_server.py` separately when needed.
+
+Choose Scripted mode for free local experiments. For Azure OpenAI, select it
+in the dashboard and enter your resource endpoint, deployment name and API
+key, or use Microsoft Entra ID. See [Azure setup](docs/azure_openai.md).
+
+## Subsequent runs
+
+Start the backend with the command above. Rebuild the frontend after changing
+React source using the deployment script. Reinstall requirements when Python
+dependencies change. API keys and local virtual environments should remain
+outside Git.
+
+No environment file is required for normal use. Use Clear session to remove
+credentials. This local development application should not be exposed to the
+internet.
 
 ## Workflow
+
+See the [Frontend guide](docs/frontend_guide.md) for the workspace layout,
+contextual help, settings, inspector views, API routes and troubleshooting.
+The dashboard also includes a searchable Documentation view.
+
+For detailed runtime inspection, see [Deep execution tracing](docs/deep_tracing.md).
+The Run view contains capture settings and Inspect → Deep trace displays recordings.
+
+For Azure OpenAI setup, see [Azure OpenAI setup](docs/azure_openai.md).
 
 Choose a scripted scenario, enable the relevant features and save configuration. Run the prompt and inspect Timeline, Graph, State, Middleware, MCP, Checkpoints and Approvals. For delegation enable subagents. For approval enable approvals and MCP. For retry enable retry middleware and MCP.
 

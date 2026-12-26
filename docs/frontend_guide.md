@@ -1,0 +1,211 @@
+# Deep Agents Lab frontend guide
+
+## Purpose
+
+The dashboard is a local workbench for building a Deep Agents graph, running a
+thread, and examining the execution. It uses React, TypeScript, Vite and
+React Flow. FastAPI serves the production build and the JSON and event APIs.
+The interface uses static styling without animations or transitions.
+
+## Workspace navigation
+
+The experiment catalog is grouped by learning topic. Search matches titles and
+descriptions. Expand a group and select an experiment to load its preset.
+Selecting a preset resets the experiment settings while retaining the selected
+provider configuration. Build the agent again after selecting a preset.
+
+The workspace has three views.
+
+1. **Configure** selects the provider, model settings, capabilities, tools and
+   middleware. **Build agent** creates a backend session and compiles the graph.
+2. **Run** accepts a thread ID and a message. The build action opens this view
+   after a successful build. **Run agent** opens the inspector and starts a run.
+3. **Inspect** displays live events and provides access to graph, state, MCP,
+   checkpoint and debugging views. Cancel a running execution here.
+
+An info button beside a setting or view opens a keyboard-accessible dialog.
+The Documentation button opens a searchable reference inside the dashboard.
+Use Escape or the close button to dismiss an info dialog.
+
+The header's Dark mode toggle switches the entire workspace and reference
+between light and dark palettes. The browser saves the preference locally and
+applies it on refresh. Open tabs on the same origin synchronize changes.
+If browser storage is unavailable, the toggle works for the current page
+until it is reloaded.
+
+## Providers
+
+| Provider | Configuration | Behavior |
+| --- | --- | --- |
+| Scripted | No credentials | Local deterministic model that follows the selected scenario when its tools are available. |
+| Gemini | API key and model ID | Calls the configured Google model during a run. |
+| Azure OpenAI | Resource endpoint, deployment, authentication and API format | Calls the configured Azure deployment during a run. |
+
+For Azure, enter the HTTPS resource root without an API path. The backend
+validates the Azure host. Choose an API key or Microsoft Entra ID. Entra uses
+the credential chain available to the backend process. The dated API requires
+an API version. Enable sending temperature only when the deployment supports
+it. See [Azure setup](azure_openai.md) for deployment details.
+
+Live provider requests can incur charges. Credentials remain in browser state
+and the backend session's process memory. Clear session removes the current
+backend session and clears the input. Restarting the backend also clears
+sessions. Previously saved checkpoint data remains on disk.
+
+## Advanced settings
+
+| Setting | Effect |
+| --- | --- |
+| Temperature | Sampling setting for providers that support it. Scripted mode ignores it. |
+| Max output tokens | Requested response limit for the model. |
+| Graph recursion limit | Bounds graph execution steps. A loop can hit this limit before completion. |
+| Storage backend | Thread state stores virtual files per thread. State plus shared store routes /memories/ to the process-local store. |
+| System prompt | Instructions passed to the agent. |
+| Structured response | Uses the OrderReport schema with order_id, status and explanation. |
+| Research subagent | Adds a researcher available for delegation. |
+| Compiled subagent | Adds a reviewer implemented as a compiled LangGraph graph. |
+| Human approval | Interrupts create_ticket before execution. |
+| Memory instructions | Loads the reference AGENTS.md file during construction. |
+| Skills | Makes reference skill instructions available to the agent. |
+| Python tools | Exposes calculate, summarize_record and large_result. |
+| MCP tools | Discovers tools from the local MCP server during construction. |
+| Observe | Emits custom model and tool hook events. |
+| Retry | Adds tool retry middleware with up to two retries. |
+| Filter | Removes create_ticket from the model-visible tool list. Server-side authorization remains necessary. |
+| Summarize | Compacts history at six messages, keeping three recent messages. |
+
+The setup is marked out of date when settings change. Build again to apply them.
+Some provider and SDK features depend on installed versions. The Inventory view
+reports the versions in the backend environment.
+
+## Running and inspecting
+
+Thread IDs identify checkpoint histories. Reusing an ID can continue a prior
+conversation. Use a new ID for a clean experiment. The same ID can be used by
+different configurations, so choose IDs deliberately.
+
+| Inspector view | Use |
+| --- | --- |
+| Timeline | Select an event to see its payload and namespace. Filter by event type. |
+| Graph | View the compiled nodes and possible edges. Conditional edges describe possible routes. |
+| State | Inspect native values and updates emitted by the graph. |
+| Middleware | Inspect the lab's custom hook events. SDK middleware may require debugger breakpoints. |
+| MCP | List tools, resources and prompts. Manual calls permit only get_order, list_orders and search_documents. |
+| Checkpoints | Load up to 30 saved snapshots for the current thread. |
+| Approvals | Review the interrupted action and submit a decision for the same session and thread. |
+| Sources | Locate installed Python source for create_deep_agent, create_agent and StateGraph. |
+| Inventory | Inspect installed SDK versions and middleware classes. |
+
+The graph view describes possible structure. The timeline records actual
+execution. An interrupted run can be resumed from Approvals. The current UI
+submits one decision at a time. A custom JSON decision is available for
+supported cases. Inspect the pending action before approving it.
+
+## Experiment catalog
+
+| Experiment | What to inspect |
+| --- | --- |
+| Start an agent | Model activity and final response. |
+| Call a tool | Tool request, result and subsequent model response. |
+| Parallel tools | Multiple tool-call IDs in one model response and their results. |
+| Plan with todos | The write_todos call and state updates. |
+| Read and write files | Virtual write_file and read_file operations. |
+| Load memory instructions | Reference instructions loaded into the prompt. Use a debugger to inspect SDK loading. |
+| Discover skills | Skill metadata and access to the skill instructions. |
+| Share stored files | Write and read /memories/note.txt. Try another thread in the same process. |
+| Route backend paths | Observe the shared memory route selected by the composite backend. |
+| Manage long context | Generate a large result. Summarization also requires enough messages to reach the trigger. |
+| Return structured data | Inspect structured_response for the validated report. |
+| Delegate to a graph | Follow the reviewer task into the compiled graph. |
+| Look up an order | Inspect the get_order MCP request and result. |
+| Search knowledge | Inspect the search_documents request and result. |
+| Delegate to a subagent | Follow the researcher task and child namespace. |
+| Approve a write | Interrupt create_ticket, inspect the action, then approve or reject. |
+| Retry a failure | Observe the simulated fail_once tool. Use a fresh key or restart the MCP server to repeat the first failure. |
+| Filter visible tools | Inspect model_request to see the filtered tool names. |
+| Full pipeline | Follow planning, MCP, file operations, delegation and approval. |
+
+MCP experiments require `run_mcp_server.py` on port 8001. Scripted sequences
+only call tools that are available. Live models can choose different actions.
+
+## Frontend implementation
+
+| File | Responsibility |
+| --- | --- |
+| frontend/src/main.tsx | Workspace state, API requests, event streaming, configuration and inspection controls. |
+| frontend/src/catalog.ts | Type definitions, default settings, experiment descriptions and view labels. |
+| frontend/src/ui.tsx | Shared icons, field labels, info buttons and modal dialog. |
+| frontend/src/help.ts | Contextual reference content for settings and views. |
+| frontend/src/Documentation.tsx | Searchable in-app reference and experiment documentation. |
+| frontend/src/style.css | Static design tokens, responsive layout and component styles. |
+| frontend/vite.config.ts | Development server and /api proxy. |
+
+The browser fetches presets from /api/presets. A build posts settings to
+/api/sessions and receives a session ID and graph. The run endpoint returns a
+run ID. An EventSource connection receives server-sent events until an end
+event arrives. The UI keeps events in memory for inspection. The backend
+retains a bounded event buffer per run.
+
+## API reference
+
+| Method and path | Purpose |
+| --- | --- |
+| GET /api/presets | Load runnable configurations. |
+| GET /api/scenarios | List scripted tool sequences. |
+| POST /api/sessions | Validate settings, discover optional MCP tools and compile an agent. |
+| DELETE /api/sessions/{sid} | Remove a session when it has no active run. |
+| POST /api/runs | Start with session_id, thread_id and message. |
+| GET /api/runs/{rid}/events | Stream events. The optional after parameter selects a sequence cursor. |
+| POST /api/runs/{rid}/cancel | Cancel an active run. |
+| POST /api/resume | Resume with session_id, thread_id and decisions. |
+| GET /api/threads/{thread}/history | Load recent checkpoint snapshots. |
+| GET /api/mcp/tools | Discover server tools. |
+| GET /api/mcp/protocol | List MCP resources and prompts. |
+| POST /api/mcp/invoke | Invoke an allowlisted read-only tool with name and arguments. |
+| GET /api/sources | Find installed source locations. |
+| GET /api/inventory | Inspect SDK versions and middleware. |
+
+The backend validates local browser origins and hosts. Keep the service bound
+to loopback. This lab has no multi-user authentication.
+
+## Development and deployment
+
+With the backend running, use the Vite development server from the frontend
+directory.
+
+~~~powershell
+Set-Location frontend
+npm ci
+npm run dev
+~~~
+
+Open http://127.0.0.1:5173. Vite proxies /api to port 8000. For the backend-served
+version, run the deployment script from the project root.
+
+~~~powershell
+powershell -ExecutionPolicy Bypass -File scripts\deploy_frontend.ps1
+~~~
+
+The script builds the frontend and replaces backend/static with the build.
+Open http://127.0.0.1:8000 and refresh. If the backend started before the static
+directory existed, restart it. Run the backend using
+`.venv\Scripts\python.exe run_backend.py`.
+
+## Troubleshooting
+
+* **Connecting stays visible** — Check the backend process and port 8000.
+  In development, confirm the Vite proxy points to the backend.
+* **Build fails** — Check provider settings and the backend console. Azure
+  needs a supported resource root, deployment and authentication.
+* **MCP unavailable** — Start the separate server on port 8001 and rebuild.
+  The backend can compile with a warning when discovery fails.
+* **Run button disabled** — Build the current settings first.
+* **Unexpected conversation history** — Use a new thread ID.
+* **No events** — Check the backend console and stream status. Provider errors
+  are reported by type to avoid exposing request details.
+* **Approval fails** — Check the session and thread match the paused run and
+  that the number of decisions matches the pending actions.
+* **Old design appears** — Rebuild and deploy the frontend, then refresh the
+  browser. Check backend/static/index.html for the current asset names.
+* **Shared files disappear** — The shared store is in memory and resets when
+  the backend restarts. SQLite checkpoints persist under data/.

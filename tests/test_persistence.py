@@ -18,4 +18,7 @@ async def test_checkpoint_survives_reopen(tmp_path):
         saver = AsyncSqliteSaver(db)
         saved = await saver.aget_tuple(cfg)
         assert saved is not None
-        assert saved.checkpoint["channel_values"]["messages"]
+        # Delta channels can be reconstructed from earlier checkpoints.
+        restored = build_agent(SessionConfig(tools=["local"], scenario="calculator"), saver, InMemoryStore())
+        state = await restored.aget_state(cfg)
+        assert state.values["messages"]
