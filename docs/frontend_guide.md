@@ -156,6 +156,7 @@ retains a bounded event buffer per run.
 | DELETE /api/sessions/{sid} | Remove a session when it has no active run. |
 | POST /api/runs | Start with session_id, thread_id and message. |
 | GET /api/runs/{rid}/events | Stream events. The optional after parameter selects a sequence cursor. |
+| GET /api/runs/{rid}/result | Retrieve the current status and final answer, structured response and tool results. |
 | POST /api/runs/{rid}/cancel | Cancel an active run. |
 | POST /api/resume | Resume with session_id, thread_id and decisions. |
 | GET /api/threads/{thread}/history | Load recent checkpoint snapshots. |
@@ -169,6 +170,47 @@ The backend validates local browser origins and hosts. Keep the service bound
 to loopback. This lab has no multi-user authentication.
 
 ## Development and deployment
+
+Timeline messages are grouped by message ID and graph scope. A streamed
+message updates in place and is marked complete when the run ends. The event
+stream uses revision IDs for replay through `after` or `Last-Event-ID`.
+Deep trace retains individual graph message chunks for detailed inspection.
+
+### Trace context and graph explorer
+
+Open Inspect, then Deep trace after a run. Select an event to see its sender,
+recipient, trigger, scope, graph node and step where the runtime reports them.
+Message cards show roles, content, tool requests and reply IDs. Model requests
+include available tools and settings. Tool events include arguments and IDs.
+Select **Find related events** to search the recording for the invocation or
+tool-call ID. Expand the raw payload for the original captured data. Checkpoint
+events show the next nodes and state fields. Python events show source location,
+frame IDs and changed locals in the raw payload.
+
+The trace may lack an exact sender or trigger for some SDK events. Such fields
+are marked unknown or not reported. Older recordings lack the new context fields.
+The trace records observed boundaries and Python frames, and cannot observe
+native code or remote processes. Truncation, redaction and capture limits apply.
+
+Use the event kind, category and search filters to narrow the recording. After
+the run closes, choose JSONL, JSON or CSV and export the current filters or the
+entire trace. CSV stores context and payload as JSON cells. The download may
+contain sensitive prompts and tool data. Review it before sharing.
+
+Open Inspect, then Graph to drag nodes, select their details and zoom or fit the
+view. The default view collapses middleware paths. Enable **Show middleware
+nodes** for the compiled graph. SVG and JSON exports reflect the current layout
+and view. Mermaid exports the full compiled graph from the SDK.
+
+After running an agent, Inspect displays **Agent output** above the timeline.
+The answer comes from the root graph's final state. Expand Tool results to view
+the tools used during the current turn. Structured responses are displayed as
+JSON. An interrupted run shows its approval status and can be resumed in
+Approvals. Failed and cancelled runs show their status here as well.
+
+If the event stream disconnects, the dashboard attempts to retrieve the result
+from the result endpoint. The endpoint returns `running` until the run ends.
+Results are held in backend memory and are unavailable after a restart.
 
 With the backend running, use the Vite development server from the frontend
 directory.

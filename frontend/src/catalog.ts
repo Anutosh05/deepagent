@@ -1,4 +1,5 @@
-export type Graph = {nodes: string[]; edges: {source: string; target: string; conditional: boolean}[]; mermaid: string};
+export type Graph = {nodes: string[]; edges: {source: string; target: string; conditional: boolean}[]; mermaid: string;
+  node_details?:Record<string,{implementation:string;name?:string|null;file?:string|null;line?:number}>};
 export type EventRow = {seq: number; type: string; namespace?: string[]; data?: unknown; status?: string; [key: string]: unknown};
 export type Config = {scenario: string; api_key: string; model: string; mode: "scripted" | "gemini" | "azure"; azure_endpoint: string; azure_deployment: string; azure_api_style: "v1" | "dated"; azure_auth: "key" | "entra"; azure_api_version: string; azure_send_temperature: boolean; temperature: number; max_tokens: number; recursion_limit: number; system_prompt: string; tools: string[]; middleware: string[]; compiled: boolean; structured: boolean; subagents: boolean; approvals: boolean; memory: boolean; skills: boolean; backend: "state" | "store"};
 export const initial: Config = {

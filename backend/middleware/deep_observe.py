@@ -5,6 +5,21 @@ from langchain.agents.middleware import AgentMiddleware
 from backend.debugging.deep_trace import boundary_sink
 
 
+def runtime_context():
+    try:
+        from langgraph.config import get_config
+        metadata = get_config().get("metadata", {})
+        return {key: metadata.get(key) for key in
+                ("thread_id", "langgraph_node", "langgraph_step", "langgraph_triggers", "langgraph_checkpoint_ns")
+                if metadata.get(key) is not None}
+    except RuntimeError:
+        return {}
+
+
+def record(sink, kind, data):
+    sink.record(kind, {**data, "runtime_context": runtime_context()})
+
+
 def model_input(request):
     tools = []
     for tool in getattr(request, "tools", []) or []:
@@ -27,61 +42,61 @@ class DeepObserveMiddleware(AgentMiddleware):
         if not sink:
             return handler(request)
         call_id, start = uuid4().hex, perf_counter()
-        sink.record("model_call", {"call_id": call_id, **model_input(request)})
+        record(sink, "model_call", {"call_id": call_id, **model_input(request)})
         try:
             result = handler(request)
-            sink.record("model_result", {"call_id": call_id, "result": result})
+            record(sink, "model_result", {"call_id": call_id, "result": result})
             return result
         except Exception as exc:
-            sink.record("model_error", {"call_id": call_id, "error": type(exc).__name__, "message": str(exc)})
+            record(sink, "model_error", {"call_id": call_id, "error": type(exc).__name__, "message": str(exc)})
             raise
         finally:
-            sink.record("model_duration", {"call_id": call_id, "ms": (perf_counter()-start)*1000})
+            record(sink, "model_duration", {"call_id": call_id, "ms": (perf_counter()-start)*1000})
 
     async def awrap_model_call(self, request, handler):
         sink = boundary_sink.get()
         if not sink:
             return await handler(request)
         call_id, start = uuid4().hex, perf_counter()
-        sink.record("model_call", {"call_id": call_id, **model_input(request)})
+        record(sink, "model_call", {"call_id": call_id, **model_input(request)})
         try:
             result = await handler(request)
-            sink.record("model_result", {"call_id": call_id, "result": result})
+            record(sink, "model_result", {"call_id": call_id, "result": result})
             return result
         except Exception as exc:
-            sink.record("model_error", {"call_id": call_id, "error": type(exc).__name__, "message": str(exc)})
+            record(sink, "model_error", {"call_id": call_id, "error": type(exc).__name__, "message": str(exc)})
             raise
         finally:
-            sink.record("model_duration", {"call_id": call_id, "ms": (perf_counter()-start)*1000})
+            record(sink, "model_duration", {"call_id": call_id, "ms": (perf_counter()-start)*1000})
 
     def wrap_tool_call(self, request, handler):
         sink = boundary_sink.get()
         if not sink:
             return handler(request)
         call_id, start = uuid4().hex, perf_counter()
-        sink.record("tool_call", {"call_id": call_id, "tool_call": request.tool_call})
+        record(sink, "tool_call", {"call_id": call_id, "tool_call": request.tool_call})
         try:
             result = handler(request)
-            sink.record("tool_result", {"call_id": call_id, "result": result})
+            record(sink, "tool_result", {"call_id": call_id, "tool_call": request.tool_call, "result": result})
             return result
         except Exception as exc:
-            sink.record("tool_error", {"call_id": call_id, "error": type(exc).__name__, "message": str(exc)})
+            record(sink, "tool_error", {"call_id": call_id, "tool_call": request.tool_call, "error": type(exc).__name__, "message": str(exc)})
             raise
         finally:
-            sink.record("tool_duration", {"call_id": call_id, "ms": (perf_counter()-start)*1000})
+            record(sink, "tool_duration", {"call_id": call_id, "tool_call": request.tool_call, "ms": (perf_counter()-start)*1000})
 
     async def awrap_tool_call(self, request, handler):
         sink = boundary_sink.get()
         if not sink:
             return await handler(request)
         call_id, start = uuid4().hex, perf_counter()
-        sink.record("tool_call", {"call_id": call_id, "tool_call": request.tool_call})
+        record(sink, "tool_call", {"call_id": call_id, "tool_call": request.tool_call})
         try:
             result = await handler(request)
-            sink.record("tool_result", {"call_id": call_id, "result": result})
+            record(sink, "tool_result", {"call_id": call_id, "tool_call": request.tool_call, "result": result})
             return result
         except Exception as exc:
-            sink.record("tool_error", {"call_id": call_id, "error": type(exc).__name__, "message": str(exc)})
+            record(sink, "tool_error", {"call_id": call_id, "tool_call": request.tool_call, "error": type(exc).__name__, "message": str(exc)})
             raise
         finally:
-            sink.record("tool_duration", {"call_id": call_id, "ms": (perf_counter()-start)*1000})
+            record(sink, "tool_duration", {"call_id": call_id, "tool_call": request.tool_call, "ms": (perf_counter()-start)*1000})

@@ -19,6 +19,7 @@ from pathlib import Path
 from uuid import UUID
 
 from pydantic import SecretBytes, SecretStr
+from backend.debugging.trace_context import describe_event
 
 active_trace = contextvars.ContextVar("active_deep_trace", default=None)
 _thread_state = threading.local()
@@ -140,8 +141,16 @@ class TraceLog:
                 self.stopped[category] = "event limit reached"
                 return
             try:
+                try:
+                    context = describe_event(kind, data)
+                except Exception:
+                    context = {"summary": kind, "trigger": "Context unavailable"}
+                if isinstance(data, dict) and data.get("runtime_context"):
+                    context["runtime"] = data["runtime_context"]
                 row = {"seq": len(self.offsets)+1, "ms": round((time.perf_counter()-self.started)*1000, 3),
-                       "kind": kind, "category": category, "data": data if serialized else self.snapshot.value(data)}
+                       "kind": kind, "category": category,
+                       "context": {k: self.snapshot.value(v, key=k) for k, v in context.items()},
+                       "data": data if serialized else self.snapshot.value(data)}
                 line = (json.dumps(row, ensure_ascii=True, allow_nan=False) + "\n").encode()
             except Exception as exc:
                 self.warn("Snapshot failed: " + type(exc).__name__)
@@ -167,7 +176,7 @@ class TraceLog:
                     "stopped": dict(self.stopped), "warnings": list(self.warnings),
                     "closed": self.closed, **self.metadata}
 
-    def page(self, after=0, limit=100, kind="", query=""):
+    def page(self, after=0, limit=100, kind="", query="", category=""):
         with self.lock:
             if not self.closed:
                 self.file.flush()
@@ -180,7 +189,7 @@ class TraceLog:
                 reader.seek(offset)
                 row = json.loads(reader.read(length))
                 cursor += 1
-                if (not kind or row["kind"] == kind) and (not query or query.lower() in json.dumps(row).lower()):
+                if (not kind or row["kind"] == kind) and (not category or row["category"] == category) and (not query or query.lower() in json.dumps(row).lower()):
                     rows.append(row)
                     if len(rows) >= limit:
                         break
@@ -219,7 +228,7 @@ class TraceArchive:
     def status(self):
         return self.manifest
 
-    def page(self, after=0, limit=100, kind="", query=""):
+    def page(self, after=0, limit=100, kind="", query="", category=""):
         with self.path.open("rb") as source:
             rows = []
             cursor = after
@@ -227,7 +236,7 @@ class TraceArchive:
                 source.seek(offset)
                 row = json.loads(source.read(length))
                 cursor += 1
-                if (not kind or row["kind"] == kind) and (not query or query.lower() in json.dumps(row).lower()):
+                if (not kind or row["kind"] == kind) and (not category or row["category"] == category) and (not query or query.lower() in json.dumps(row).lower()):
                     rows.append(row)
                     if len(rows) >= limit:
                         break
@@ -269,7 +278,10 @@ class PythonTrace:
             changed = {name: value for name, value in current.items()
                        if name not in previous or previous[name] != value or previous_ids.get(name) != identities.get(name)}
             removed = [name for name in previous if name not in current]
-            data = {"frame_id": frame_id, "parent_frame": id(frame.f_back) if frame.f_back else None,
+            parent = self.frames.get(id(frame.f_back)) if frame.f_back else None
+            data = {"frame_id": frame_id, "parent_frame": parent[0] if parent else None,
+                    "parent_address": id(frame.f_back) if frame.f_back else None,
+                    "parent_function": frame.f_back.f_code.co_qualname if parent else None,
                     "frame_address": ident, "module": frame.f_globals.get("__name__"),
                     "function": frame.f_code.co_qualname, "file": frame.f_code.co_filename,
                     "line": frame.f_lineno, "previous_line": previous_line,

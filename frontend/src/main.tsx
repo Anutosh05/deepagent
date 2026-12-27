@@ -1,7 +1,8 @@
-import React, { useEffect, useLayoutEffect, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { ReactFlow, Background, type Node, type Edge } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
+import { GraphExplorer } from "./GraphExplorer";
+import { ContextView, type EventContext } from "./TraceContext";
 import "./style.css";
 import "./dark.css";
 import { type Graph, type EventRow, type Config, initial, guides, groups, controls, middlewareInfo, tabs, tabHelp } from "./catalog";
@@ -18,15 +19,27 @@ async function api(path:string, body?:unknown, method="POST") {
   return data;
 }
 type Theme = "light"|"dark";
+type RunResult = {status:string; answer:unknown; structured:unknown; tools:{name:string|null; content:unknown}[]; error:string|null};
+function ResultPanel({result,busy,run,onHelp}:{result:RunResult|null; busy:boolean; run:string; onHelp:(t:HelpTopic)=>void}) {
+  const content = (value:unknown) => typeof value==="string" ? value : JSON.stringify(value,null,2);
+  return <section className="panel run-result" aria-live="polite">
+    <div className="heading-line"><h2>Agent output</h2><Info topic={getTopic("output")} onOpen={onHelp}/></div>
+    {!run ? <p className="muted">Run an agent to see its output here.</p> : busy && !result ? <p className="muted">Agent is running. The final answer will appear here.</p> : result ? <>
+      <p className="result-status">Status · {result.status}</p>
+      {result.status==="interrupted" && <p>Waiting for approval. Open Approvals to continue.</p>}
+      {result.error && <p role="alert">Run failed: {result.error}</p>}
+      {result.answer!=null && <div className="answer-text">{content(result.answer)}</div>}
+      {result.structured!=null && <pre className="result-json">{content(result.structured)}</pre>}
+      {result.status==="finished" && result.answer==null && result.structured==null && <p>No final assistant message was returned. Review the timeline and any tool results below.</p>}
+      {!!result.tools?.length && <details className="result-tools"><summary>Tool results ({result.tools.length})</summary>
+        {result.tools.map((tool,i)=><div key={i}><strong>{tool.name||"Tool"}</strong><pre className="result-json">{content(tool.content)}</pre></div>)}
+      </details>}
+    </> : <p className="muted">Output is currently unavailable. Check the timeline or backend status.</p>}
+  </section>;
+}
 function readTheme():Theme {
   try { return localStorage.getItem("deep-agents-theme")==="dark"?"dark":"light"; }
   catch { return "light"; }
-}
-function GraphView({graph,theme}:{graph:Graph|null; theme:Theme}) {
-  if (!graph) return <p>Save a configuration to build the graph.</p>;
-  const nodes:Node[] = graph.nodes.map((id,i)=>({id,data:{label:id},position:{x:(i%3)*210,y:Math.floor(i/3)*110}}));
-  const edges:Edge[] = graph.edges.map((e,i)=>({id:String(i),source:e.source,target:e.target,label:e.conditional?"conditional":""}));
-  return <div className="graph"><ReactFlow nodes={nodes} edges={edges} colorMode={theme} fitView><Background/></ReactFlow></div>;
 }
 function App() {
   const [theme,setTheme] = useState<Theme>(readTheme);
@@ -50,6 +63,13 @@ function App() {
   const [events,setEvents] = useState<EventRow[]>([]);
   const [selected,setSelected] = useState<EventRow|null>(null);
   const [run,setRun] = useState("");
+  const [result,setResult] = useState<RunResult|null>(null);
+  const streamRef = useRef<EventSource|null>(null);
+  const timerRef = useRef<ReturnType<typeof setTimeout>|null>(null);
+  useEffect(()=>()=>{
+    streamRef.current?.close();
+    if(timerRef.current) clearTimeout(timerRef.current);
+  },[]);
   const [traceRun,setTraceRun] = useState("");
   const [trace,setTrace] = useState<TraceOptions>(defaultTrace);
   const [busy,setBusy] = useState(false);
@@ -80,7 +100,7 @@ function App() {
     setPrompt((guides[name]??guides.basic).prompt);
     setDirty(true); setNotice("Experiment selected. Build the agent to apply these settings.");
     setEvents([]); setSelected(null); setGraph(null); setExtra(null);
-    setRun(""); setTraceRun("");
+    setRun(""); setTraceRun(""); setResult(null);
     setView("Configure");
     setCollapsed(c=>c.filter(g=>g!==guides[name]?.group));
     setMobileCatalog(false);
@@ -94,27 +114,53 @@ function App() {
       setSid(result.session_id); setGraph(result.graph); setDirty(false);
       setNotice(result.warnings.join(" ") || "Agent built successfully. Run the example below.");
       setTab("Timeline"); setEvents([]); setSelected(null);
-      setRun(""); setTraceRun("");
+      setRun(""); setTraceRun(""); setResult(null);
       setView("Run");
       return true;
     } catch(e) {setNotice("Could not build agent: "+String(e)); return false;}
     finally {setSaving(false);}
   }
   function listen(id:string) {
+    streamRef.current?.close();
+    if(timerRef.current) clearTimeout(timerRef.current);
+    setResult(null);
     setRun(id); setEvents([]); setSelected(null); setBusy(true); setTab("Timeline");
     setTraceRun(trace.enabled?id:"");
     const stream = new EventSource("/api/runs/"+id+"/events");
+    streamRef.current=stream;
+    async function recover(attempt=0) {
+      try {
+        const output:RunResult=await api("/runs/"+id+"/result");
+        if(output.status!=="running") {
+          setResult(output); setBusy(false);
+          if(output.status==="interrupted") {setTab("Approvals");setView("Inspect");}
+          finishNotice(output.status); return;
+        }
+      } catch { /* Retry a temporarily unavailable backend. */ }
+      if(attempt<30) timerRef.current=setTimeout(()=>void recover(attempt+1),1000);
+      else {setBusy(false);setNotice("Unable to retrieve the result. Check the backend and run again.");}
+    }
+    function finishNotice(status?:string) {
+      setNotice(status==="interrupted"?"Paused for approval. Open Approvals to continue.":"Run "+(status||"complete")+". See Agent output above.");
+    }
     stream.onmessage = ev=>{
-      const row:EventRow=JSON.parse(ev.data);
-      setEvents(old=>[...old,row]);
+      let row:EventRow;
+      try {row=JSON.parse(ev.data);} catch {return;}
+      setEvents(old=>{
+        const index=old.findIndex(event=>event.seq===row.seq);
+        if(index>=0) return old.map((event,i)=>i===index?row:event);
+        return [...old,row].sort((a,b)=>a.seq-b.seq);
+      });
+      setSelected(old=>old?.seq===row.seq?row:old);
+      if(row.type==="result") setResult(row.data as RunResult);
       if(row.type==="trace_warning") setNotice(String(row.message));
       if (row.type==="end") {
         stream.close(); setBusy(false);
         if(row.status==="interrupted") {setTab("Approvals");setView("Inspect");}
-        setNotice(row.status==="interrupted"?"Paused for approval. Open Approvals to continue.":"Run "+(row.status||"complete")+". Explore the events below.");
+        finishNotice(row.status);
       }
     };
-    stream.onerror=()=>{stream.close();setBusy(false);setNotice("Stream disconnected. Check the backend console.");};
+    stream.onerror=()=>{stream.close();setNotice("Event stream disconnected. Retrieving the final output.");void recover();};
   }
   async function start() {
     try {
@@ -135,7 +181,7 @@ function App() {
     try {
       if (sid) await fetch("/api/sessions/"+sid,{method:"DELETE"});
       setSid(""); change("api_key",""); setGraph(null); setEvents([]); setSelected(null);
-      setRun(""); setTraceRun("");
+      setRun(""); setTraceRun(""); setResult(null);
       setNotice("Session and credentials cleared.");
     } catch(e) {setNotice(String(e));}
   }
@@ -163,14 +209,17 @@ function App() {
       <div className="inspect-heading"><div className="heading-line"><h3>{tab}</h3>{info(tab)}</div>
         <p>{tabHelp[tab]}</p></div>
       {tab==="Deep trace"&&<TraceInspector runId={traceRun} busy={busy} onHelp={setHelp}/>}
-      {tab==="Graph"&&<GraphView graph={graph} theme={theme}/>}
+      {tab==="Graph"&&<GraphExplorer graph={graph} theme={theme} onHelp={setHelp}/>}
       {["Timeline","State","Middleware"].includes(tab)&&<>
         {field("Filter events","Timeline",<input placeholder="Filter by event type" value={filter} onChange={e=>setFilter(e.target.value)}/>)}
         <div className="event-split"><div className="event-list">
           {visible.map(e=><button className={"event-row "+(selected?.seq===e.seq?"selected":"")} key={e.seq} onClick={()=>setSelected(e)}>
-            <span className="event-seq">{String(e.seq).padStart(2,"0")}</span><span><strong>{e.type}</strong><small>{e.namespace?.join(" / ")||"Root graph"}</small></span></button>)}
+            <span className="event-seq">{String(e.seq).padStart(2,"0")}</span><span><strong>{e.type}</strong><small>{(e.context as EventContext|undefined)?.summary||e.namespace?.join(" / ")||"Root graph"}{e.type==="message"&&e.complete===false?" · streaming":""}</small></span></button>)}
           {!visible.length&&<div className="empty-state"><Icon name="activity" size={24}/><strong>No matching events</strong><p>Run an agent or change the filter to see events.</p></div>}
-        </div><div className="payload"><span className="eyebrow">EVENT PAYLOAD</span><pre>{selected?JSON.stringify(selected,null,2):"Select an event to inspect its payload."}</pre></div></div>
+        </div><div className="payload"><span className="eyebrow">EVENT CONTEXT</span>{selected?<>
+          {Boolean(selected.context)&&<ContextView context={selected.context as EventContext}/>}
+          <details className="context-block" open={!selected.context}><summary>Raw event</summary><pre>{JSON.stringify(selected,null,2)}</pre></details>
+        </>:<p>Select an event to inspect its context.</p>}</div></div>
       </>}
       {tab==="MCP"&&<>
         <div className="action-buttons"><button className="primary" onClick={()=>inspect("/mcp/tools")}>List tools</button><button className="outline-button" onClick={()=>inspect("/mcp/protocol")}>List resources & prompts</button></div>
@@ -304,6 +353,7 @@ function App() {
           {!ready&&<p className="muted">Build the current configuration before running.</p>}
         </section><TraceSettings value={trace} onChange={setTrace} onHelp={setHelp}/></div>}
         {view==="Inspect"&&<div className="view-content">
+          <ResultPanel result={result} busy={busy} run={run} onHelp={setHelp}/>
           {renderInspector()}
         </div>}
       </main>

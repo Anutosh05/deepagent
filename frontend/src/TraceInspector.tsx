@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { Field, Icon, Info, type HelpTopic } from "./ui";
+import { ContextView, type EventContext } from "./TraceContext";
 
 export type TraceOptions = {
   enabled:boolean; python_lines:boolean; max_events:number; max_megabytes:number;
@@ -20,7 +21,7 @@ type TraceStatus = {
   counts:Record<string,number>; kinds?:Record<string,number>; stopped:Record<string,string>;
   warnings:string[]; options:TraceOptions
 };
-type TraceEvent = {seq:number; ms:number; kind:string; category:string; data:unknown};
+type TraceEvent = {seq:number; ms:number; kind:string; category:string; data:unknown; context?:EventContext};
 type TracePage = {status:TraceStatus; events:TraceEvent[]; next_after:number; has_more:boolean};
 
 export function TraceSettings({value,onChange,onHelp}:{value:TraceOptions; onChange:(v:TraceOptions)=>void; onHelp:(t:HelpTopic)=>void}) {
@@ -71,6 +72,9 @@ export function TraceInspector({runId,busy,onHelp}:{runId:string; busy:boolean; 
   const [page,setPage]=useState<TracePage|null>(null);
   const [selected,setSelected]=useState<TraceEvent|null>(null);
   const [kind,setKind]=useState("");
+  const [category,setCategory]=useState("");
+  const [format,setFormat]=useState("jsonl");
+  const [exportScope,setExportScope]=useState("filtered");
   const [draft,setDraft]=useState("");
   const [query,setQuery]=useState("");
   const [cursor,setCursor]=useState(0);
@@ -80,7 +84,7 @@ export function TraceInspector({runId,busy,onHelp}:{runId:string; busy:boolean; 
   useEffect(()=>{
     if(!runId) return;
     setSelectedRun(runId);setCursor(0);setBack([]);setSelected(null);
-    setKind("");setQuery("");setDraft("");setPage(null);
+    setKind("");setCategory("");setQuery("");setDraft("");setPage(null);
   },[runId]);
   useEffect(()=>{
     const controller=new AbortController();
@@ -93,19 +97,23 @@ export function TraceInspector({runId,busy,onHelp}:{runId:string; busy:boolean; 
   useEffect(()=>{
     if(!selectedRun) {setPage(null);return;}
     const controller=new AbortController();
-    const params=new URLSearchParams({after:String(cursor),limit:"50",kind,query});
+    const params=new URLSearchParams({after:String(cursor),limit:"50",kind,query,category});
     read<TracePage>("/api/traces/"+selectedRun+"?"+params,controller.signal).then(p=>{
       setPage(p);setError("");
+      setSelected(old=>old&&p.events.some(e=>e.seq===old.seq)?old:
+        p.events.find(e=>e.kind==="model_call"||e.kind==="tool_call")??p.events[0]??null);
     }).catch(e=>{if(!controller.signal.aborted){setPage(null);setError(String(e));}});
     return ()=>controller.abort();
-  },[selectedRun,cursor,kind,query,refresh]);
+  },[selectedRun,cursor,kind,category,query,refresh]);
   useEffect(()=>{
     if(!busy||selectedRun!==runId) return;
     const timer=window.setInterval(()=>setRefresh(v=>v+1),2500);
     return ()=>window.clearInterval(timer);
   },[busy,selectedRun,runId]);
   function resetPage() {setCursor(0);setBack([]);setSelected(null);}
-  function chooseRun(id:string) {setSelectedRun(id);setPage(null);setKind("");setQuery("");setDraft("");resetPage();}
+  function chooseRun(id:string) {setSelectedRun(id);setPage(null);setKind("");setCategory("");setQuery("");setDraft("");resetPage();}
+  function related(id:string) {setKind("");setCategory("");setDraft(id);setQuery(id);resetPage();}
+  const exportParams=new URLSearchParams({format,...(exportScope==="filtered"?{kind,category,query}:{})});
   const options=[...new Set([...(runId?[runId]:[]),...runs.map(r=>r.run_id)])];
   return <div className="trace-inspector">
     <div className="heading-line"><h3>Deep trace</h3><Info topic={traceHelp} onOpen={onHelp}/></div>
@@ -123,6 +131,11 @@ export function TraceInspector({runId,busy,onHelp}:{runId:string; busy:boolean; 
           {Object.keys(page?.status.kinds??{}).sort().map(k=><option key={k} value={k}>{k}</option>)}
         </select>
       </Field>
+      <Field label="Event category" topic={{title:"Event category",summary:"Boundary events describe graph, model and tool activity. Python events describe individual frames."}} onHelp={onHelp}>
+        <select value={category} onChange={e=>{setCategory(e.target.value);resetPage();}}>
+          <option value="">All categories</option><option value="boundary">Graph, model and tools</option><option value="python">Python frames</option>
+        </select>
+      </Field>
     </div>
     <form className="trace-search" onSubmit={e=>{e.preventDefault();setQuery(draft);resetPage();}}>
       <input aria-label="Search trace payloads" placeholder="Search payloads, functions or paths" value={draft} maxLength={200} onChange={e=>setDraft(e.target.value)}/>
@@ -137,15 +150,25 @@ export function TraceInspector({runId,busy,onHelp}:{runId:string; busy:boolean; 
         {Object.entries(page.status.stopped).map(([k,v])=><p key={k}>{k} capture stopped · {v}</p>)}
         {page.status.warnings.map(w=><p key={w}>{w}</p>)}
       </div></div>
-      {page.status.closed&&<a className="outline-button trace-download" href={"/api/traces/"+selectedRun+"/download"} download>Download JSONL</a>}
+      {page.status.closed&&<div className="trace-export action-buttons">
+        <Field label="Export format" topic={{title:"Export format",summary:"JSONL preserves one event per line. JSON exports an array. CSV is useful for spreadsheets."}} onHelp={onHelp}>
+          <select value={format} onChange={e=>setFormat(e.target.value)}><option value="jsonl">JSONL</option><option value="json">JSON</option><option value="csv">CSV</option></select>
+        </Field>
+        <Field label="Export scope" topic={{title:"Export scope",summary:"Download the complete recording or only events matching the current filters."}} onHelp={onHelp}>
+          <select value={exportScope} onChange={e=>setExportScope(e.target.value)}><option value="filtered">Current filters</option><option value="all">Entire trace</option></select>
+        </Field>
+        <a className="outline-button trace-download" href={"/api/traces/"+selectedRun+"/download?"+exportParams} download>Download trace</a>
+      </div>}
       <div className="event-split trace-split">
         <div className="event-list">
           {page.events.map(e=><button key={e.seq} className={"event-row "+(selected?.seq===e.seq?"selected":"")} onClick={()=>setSelected(e)}>
-            <span className="event-seq">{e.seq}</span><span><strong>{e.kind}</strong><small>{e.ms.toFixed(1)} ms</small></span></button>)}
+            <span className="event-seq">{e.seq}</span><span><strong>{e.context?.summary||e.kind}</strong><small>{e.kind} · {e.ms.toFixed(1)} ms</small>
+              {e.context?.sender&&<small>{e.context.sender} → {e.context.receiver}</small>}</span></button>)}
           {!page.events.length&&<p className="muted">No matching captured events.</p>}
         </div>
         <div className="payload"><span className="eyebrow">{selected?`EVENT ${selected.seq} · ${selected.kind}`:"EVENT PAYLOAD"}</span>
-          <pre>{selected?JSON.stringify(selected.data,null,2):"Select an event to inspect its payload."}</pre></div>
+          {selected?<><ContextView context={selected.context} onRelated={related}/>
+            <details className="context-block"><summary>Raw captured payload</summary><pre>{JSON.stringify(selected.data,null,2)}</pre></details></>:<p>Select an event to inspect its context.</p>}</div>
       </div>
       <div className="action-buttons">
         <button className="outline-button" disabled={!back.length} onClick={()=>{setCursor(back[back.length-1]);setBack(b=>b.slice(0,-1));setSelected(null);}}>Previous</button>

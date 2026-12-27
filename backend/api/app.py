@@ -1,6 +1,9 @@
 import asyncio
+import csv
+import io
 import json
 import re
+from typing import Literal
 from contextlib import asynccontextmanager
 from pathlib import Path
 import aiosqlite
@@ -123,22 +126,34 @@ def create_app():
             raise HTTPException(400, str(exc)) from exc
 
     @app.get("/api/runs/{rid}/events")
-    async def events(rid: str, after: int = 0):
+    async def events(rid: str, request: Request, after: int = 0):
         run = app.state.lab.runs.get(rid)
         if not run:
             raise HTTPException(404, "Run not found")
         async def generate():
-            cursor = after
+            try:
+                cursor = max(after, int(request.headers.get("last-event-id", "0")))
+            except ValueError:
+                cursor = after
             while True:
-                for event in list(run.events):
-                    if event["seq"] > cursor:
-                        cursor = event["seq"]
-                        yield "data: " + json.dumps(event) + "\n\n"
-                if run.status != "running":
+                # A streamed message retains its sequence number as its revision changes.
+                pending = sorted((dict(e) for e in run.events if e["revision"] > cursor),
+                                 key=lambda e: e["revision"])
+                for event in pending:
+                    cursor = event["revision"]
+                    yield "id: " + str(cursor) + "\ndata: " + json.dumps(event) + "\n\n"
+                if run.status != "running" and cursor >= run.revision:
                     break
                 await asyncio.sleep(0.15)
         return StreamingResponse(generate(), media_type="text/event-stream",
                                  headers={"Cache-Control": "no-cache"})
+
+    @app.get("/api/runs/{rid}/result")
+    async def result(rid: str):
+        run = app.state.lab.runs.get(rid)
+        if not run:
+            raise HTTPException(404, "Run not found")
+        return run.result or {"status": run.status, "answer": None, "structured": None, "tools": [], "error": None}
 
     @app.post("/api/runs/{rid}/cancel")
     async def cancel(rid: str):
@@ -185,17 +200,50 @@ def create_app():
         return list(rows.values())[:100]
 
     @app.get("/api/traces/{rid}")
-    async def trace_page(rid: str, after: int = 0, limit: int = 100, kind: str = "", query: str = ""):
+    async def trace_page(rid: str, after: int = 0, limit: int = 100, kind: str = "", query: str = "",
+                         category: Literal["", "boundary", "python"] = ""):
         if after < 0 or not 1 <= limit <= 500 or len(query) > 200 or len(kind) > 80:
             raise HTTPException(400, "Invalid trace page")
-        return await asyncio.to_thread(get_trace(rid).page, after, limit, kind, query)
+        return await asyncio.to_thread(get_trace(rid).page, after, limit, kind, query, category)
 
     @app.get("/api/traces/{rid}/download")
-    async def trace_download(rid: str):
+    async def trace_download(rid: str, format: Literal["jsonl", "json", "csv"] = "jsonl", kind: str = "",
+                             query: str = "", category: Literal["", "boundary", "python"] = ""):
         trace = get_trace(rid)
         if not trace.status()["closed"]:
             raise HTTPException(409, "Wait for the run to finish before downloading")
-        return FileResponse(trace.path, media_type="application/x-ndjson", filename=rid + ".jsonl")
+        if len(query) > 200 or len(kind) > 80:
+            raise HTTPException(400, "Invalid trace filter")
+        if format == "jsonl" and not (kind or query or category):
+            return FileResponse(trace.path, media_type="application/x-ndjson", filename=rid + ".jsonl")
+
+        def export():
+            cursor = 0
+            first = True
+            if format == "json":
+                yield "["
+            if format == "csv":
+                yield "seq,ms,kind,category,context,data\r\n"
+            while True:
+                page = trace.page(cursor, 250, kind, query, category)
+                for row in page["events"]:
+                    if format == "csv":
+                        buffer = io.StringIO(newline="")
+                        csv.writer(buffer).writerow([row["seq"], row["ms"], row["kind"], row["category"],
+                            json.dumps(row.get("context", {})), json.dumps(row["data"])])
+                        yield buffer.getvalue()
+                    else:
+                        yield (("," if not first else "") if format == "json" else "") + json.dumps(row) + ("\n" if format == "jsonl" else "")
+                    first = False
+                cursor = page["next_after"]
+                if not page["has_more"]:
+                    break
+            if format == "json":
+                yield "]"
+
+        media = {"jsonl": "application/x-ndjson", "json": "application/json", "csv": "text/csv"}[format]
+        return StreamingResponse(export(), media_type=media,
+                                 headers={"Content-Disposition": f'attachment; filename="{rid}.{format}"'})
 
     @app.get("/api/threads/{thread}/history")
     async def history(thread: str):

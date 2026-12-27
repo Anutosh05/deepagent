@@ -33,16 +33,26 @@ class ObserveMiddleware(AgentMiddleware):
 
     def wrap_tool_call(self, request, handler):
         start = perf_counter()
-        emit("tool_request", name=request.tool_call.get("name"))
+        call = request.tool_call
+        emit("tool_request", name=call.get("name"), tool_call_id=call.get("id"), arguments=call.get("args"))
+        status = "error"
         try:
-            return handler(request)
+            result = handler(request)
+            status = "returned"
+            return result
         finally:
-            emit("tool_finished", duration_ms=round((perf_counter()-start)*1000, 2))
+            emit("tool_finished", name=call.get("name"), tool_call_id=call.get("id"), status=status,
+                 duration_ms=round((perf_counter()-start)*1000, 2))
 
     async def awrap_tool_call(self, request, handler):
         start = perf_counter()
-        emit("tool_request", name=request.tool_call.get("name"))
+        call = request.tool_call
+        emit("tool_request", name=call.get("name"), tool_call_id=call.get("id"), arguments=call.get("args"))
+        status = "error"
         try:
-            return await handler(request)
+            result = await handler(request)
+            status = "returned"
+            return result
         finally:
-            emit("tool_finished", duration_ms=round((perf_counter()-start)*1000, 2))
+            emit("tool_finished", name=call.get("name"), tool_call_id=call.get("id"), status=status,
+                 duration_ms=round((perf_counter()-start)*1000, 2))

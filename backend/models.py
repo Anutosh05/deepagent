@@ -43,7 +43,14 @@ class ScriptedChatModel(BaseChatModel):
             answer = AIMessage(content="", tool_calls=[{"name":"get_order", "args":{"order_id":"ORD-100"},
                 "id":"lab-call-order", "type":"tool_call"}])
         else:
-            answer = AIMessage(content="Scenario complete. Inspect the tool messages and state for results.")
+            results = [m for m in messages[start + 1:] if m.type == "tool"]
+            if results:
+                lines = [f"{getattr(m, 'name', None) or 'Tool'}: {str(m.content)[:600]}" for m in results]
+                answer = AIMessage(content="Results\n" + "\n".join(lines))
+            elif self.scenario == "basic":
+                answer = AIMessage(content="Hello! I am the Deep Agents lab assistant. I can demonstrate the tools and capabilities enabled in this workspace.")
+            else:
+                answer = AIMessage(content="The scripted scenario finished without a tool result. Check the enabled tools and timeline.")
         return ChatResult(generations=[ChatGeneration(message=answer)])
 
 def azure_base_endpoint(value: str) -> str:
