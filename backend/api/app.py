@@ -16,7 +16,8 @@ from fastapi.staticfiles import StaticFiles
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from langgraph.store.memory import InMemoryStore
 from langgraph.types import Command
-from backend.config import SessionConfig, RunRequest, ResumeRequest
+from backend.config import SessionConfig, RunRequest, ResumeRequest, AgentProfileWrite
+from backend.agent_profiles import AgentProfileStore, ProfileNotFound, ProfileNameConflict
 from backend.runtime import Lab
 from backend.debugging.inspectors import safe_json, source_map
 from backend.debugging.deep_trace import TraceArchive
@@ -24,10 +25,11 @@ from backend.mcp.client import discover_tools
 
 ROOT = Path(__file__).resolve().parents[2]
 
-def create_app():
+def create_app(profile_path=None):
     @asynccontextmanager
     async def lifespan(app):
         (ROOT / "data").mkdir(exist_ok=True)
+        app.state.profiles = AgentProfileStore(profile_path or ROOT / "data" / "agent_profiles.sqlite")
         async with aiosqlite.connect(str(ROOT / "data" / "checkpoints.sqlite")) as db:
             saver = AsyncSqliteSaver(db)
             await saver.setup()
@@ -100,6 +102,35 @@ def create_app():
         except Exception as exc:
             raise HTTPException(400, detail="Configuration failed: " + type(exc).__name__) from exc
 
+    def profile_operation(operation, *args):
+        try:
+            return operation(*args)
+        except ProfileNotFound as exc:
+            raise HTTPException(404, "Agent profile not found") from exc
+        except ProfileNameConflict as exc:
+            raise HTTPException(409, "An agent profile with this name already exists") from exc
+
+    @app.get("/api/agent-profiles")
+    def list_profiles():
+        return profile_operation(app.state.profiles.list)
+
+    @app.get("/api/agent-profiles/{profile_id}")
+    def get_profile(profile_id: str):
+        return profile_operation(app.state.profiles.get, profile_id)
+
+    @app.post("/api/agent-profiles", status_code=201)
+    def create_profile(profile: AgentProfileWrite):
+        return profile_operation(app.state.profiles.save, profile)
+
+    @app.put("/api/agent-profiles/{profile_id}")
+    def update_profile(profile_id: str, profile: AgentProfileWrite):
+        return profile_operation(app.state.profiles.save, profile, profile_id)
+
+    @app.delete("/api/agent-profiles/{profile_id}")
+    def delete_profile(profile_id: str):
+        profile_operation(app.state.profiles.delete, profile_id)
+        return {"ok": True}
+
     @app.delete("/api/sessions/{sid}")
     async def clear(sid: str):
         lab = app.state.lab
@@ -137,8 +168,10 @@ def create_app():
                 cursor = after
             while True:
                 # A streamed message retains its sequence number as its revision changes.
-                pending = sorted((dict(e) for e in run.events if e["revision"] > cursor),
-                                 key=lambda e: e["revision"])
+                with run.lock:
+                    pending = sorted({e["revision"]: dict(e) for e in
+                                      (*run.events, *run.flow_events) if e["revision"] > cursor}.values(),
+                                     key=lambda e: e["revision"])
                 for event in pending:
                     cursor = event["revision"]
                     yield "id: " + str(cursor) + "\ndata: " + json.dumps(event) + "\n\n"
@@ -147,6 +180,19 @@ def create_app():
                 await asyncio.sleep(0.15)
         return StreamingResponse(generate(), media_type="text/event-stream",
                                  headers={"Cache-Control": "no-cache"})
+
+    @app.get("/api/runs/{rid}/flow")
+    async def execution_flow(rid: str, after: int = 0, limit: int = 200):
+        run = app.state.lab.runs.get(rid)
+        if not run:
+            raise HTTPException(404, "Run not found")
+        if after < 0 or not 1 <= limit <= 500:
+            raise HTTPException(400, "Invalid flow page")
+        with run.lock:
+            rows = [e["data"] for e in run.flow_events if e["data"]["id"] > after]
+            page = rows[:limit]
+            return {"events": page, "next_after": page[-1]["id"] if page else after,
+                    "has_more": len(rows) > limit, "status": run.status}
 
     @app.get("/api/runs/{rid}/result")
     async def result(rid: str):

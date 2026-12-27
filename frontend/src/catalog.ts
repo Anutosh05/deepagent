@@ -50,7 +50,7 @@ export const tabs = ["Timeline","Deep trace","Graph","State","Middleware","MCP",
 export const tabHelp: Record<string,string> = {
   "Deep trace":"Inspect recorded model and tool boundaries, graph data and optional Python frame events.",
   Timeline:"Every observed event in order. Select one to inspect its details.",
-  Graph:"The compiled graph structure. Edges describe possible routes.",
+  Graph:"Follow observed information transfers live or inspect the compiled graph structure.",
   State:"Message and state updates emitted by LangGraph. Select an update to inspect it.",
   Middleware:"Hooks observed by the lab's custom middleware. SDK hooks can be inspected in PyCharm.",
   MCP:"Inspect the separate MCP server or call a read-only tool directly.",

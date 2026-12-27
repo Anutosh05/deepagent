@@ -7,6 +7,7 @@ from backend.models import create_model
 from backend.tools.local import local_tools
 from backend.middleware.observe import ObserveMiddleware
 from backend.middleware.deep_observe import DeepObserveMiddleware
+from backend.middleware.flow_hooks import create_observed_deep_agent
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -37,7 +38,6 @@ def build_agent(config, checkpointer=None, store=None, remote_tools=()):
             async def awrap_model_call(self, request, handler):
                 return await handler(request.override(tools=[t for t in request.tools if t.name != "create_ticket"]))
         middleware.append(ReadOnlyTools())
-    # Inactive unless a run explicitly enables deep tracing.
     middleware.append(DeepObserveMiddleware())
     kwargs = dict(model=model, tools=tools, system_prompt=config.system_prompt,
                   middleware=middleware, checkpointer=checkpointer)
@@ -88,4 +88,4 @@ def build_agent(config, checkpointer=None, store=None, remote_tools=()):
     for name in kwargs:
         if name not in supported:
             raise RuntimeError(f"Installed deepagents does not support {name}; check the SDK version.")
-    return create_deep_agent(**kwargs)
+    return create_observed_deep_agent(create_deep_agent, **kwargs)

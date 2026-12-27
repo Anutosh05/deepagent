@@ -2,6 +2,7 @@ import asyncio
 import uuid
 import time
 import re
+from threading import RLock
 from collections import deque
 from contextlib import nullcontext
 from dataclasses import dataclass, field
@@ -11,7 +12,9 @@ from backend.config import TraceOptions
 from backend.debugging.deep_trace import TraceLog, TraceScope, boundary_sink
 from backend.debugging.inspectors import safe_json, graph_info
 from backend.debugging.trace_context import describe_event
+from backend.debugging.execution_flow import ExecutionFlow
 from backend.middleware.observe import event_sink
+from backend.middleware.deep_observe import runtime_context
 from backend.agents.factory import build_agent
 from backend.mcp.client import discover_tools
 
@@ -46,8 +49,34 @@ class Run:
     trace: TraceLog | None = None
     result: dict | None = None
     message_streams: dict = field(default_factory=dict)
+    flow: ExecutionFlow = field(default_factory=ExecutionFlow)
+    flow_events: list = field(default_factory=list)
+    lock: RLock = field(default_factory=RLock)
 
     def record(self, event):
+        with self.lock:
+            kind = event.get("type", "")
+            if kind == "flow_boundary":
+                self.record_flow(event["kind"], event["data"], runtime=event.get("runtime_context"))
+                return
+            self._record(event)
+            if kind in ("before_model", "after_model", "model_request", "tool_request", "tool_finished"):
+                self.record_flow(kind, event, runtime=runtime_context())
+
+    def record_flow(self, kind, data, namespace=(), runtime=None):
+        with self.lock:
+            try:
+                row = self.flow.add(kind, data, namespace, runtime)
+            except Exception:
+                self._record({"type": "flow_warning", "message": "A runtime event could not be captured."})
+                return None
+            self.sequence += 1
+            self.revision += 1
+            event = {"seq": self.sequence, "revision": self.revision, "type": "flow", "data": row}
+            self.flow_events.append(event)
+            return event
+
+    def _record(self, event):
         self.sequence += 1
         self.revision += 1
         kind = event.get("type", "")
@@ -67,6 +96,10 @@ class Run:
                             **({"context": safe_json(context)} if context else {})})
 
     def record_message(self, namespace, message, metadata):
+        with self.lock:
+            return self._record_message(namespace, message, metadata)
+
+    def _record_message(self, namespace, message, metadata):
         """Keep one timeline row per streamed message, including parallel subgraphs."""
         scope = (tuple(namespace or ()), metadata.get("langgraph_node"),
                  metadata.get("langgraph_step"), metadata.get("langgraph_checkpoint_ns"))
@@ -93,6 +126,8 @@ class Run:
             self.message_streams[key] = {"message": message, "row": self.events[-1],
                                          "metadata": metadata, "namespace": namespace,
                                          "dirty": False, "last_publish": time.monotonic()}
+            self.message_streams[key]["flow_row"] = self.record_flow(
+                "graph_messages", [message, metadata], namespace, metadata)
             return
         previous = stream["message"]
         if isinstance(message, BaseMessageChunk) and isinstance(previous, BaseMessageChunk):
@@ -113,6 +148,10 @@ class Run:
             self.publish_message(stream)
 
     def publish_message(self, stream, complete=False):
+        with self.lock:
+            return self._publish_message(stream, complete)
+
+    def _publish_message(self, stream, complete=False):
         row = stream["row"]
         message = stream["message"]
         event = {"type": "message", "namespace": stream["namespace"], "data": message,
@@ -126,6 +165,14 @@ class Run:
         row.update({**safe_json(event), "revision": self.revision})
         if context:
             row["context"] = safe_json(context)
+        flow_row = stream.get("flow_row")
+        if flow_row:
+            self.revision += 1
+            flow_row["revision"] = self.revision
+            flow_row["data"]["payload"] = self.flow.clean({"message": message, "metadata": stream["metadata"]})
+            if context:
+                flow_row["data"]["context"] = self.flow.clean(context)
+            flow_row["data"]["complete"] = complete or not isinstance(message, BaseMessageChunk)
         stream["dirty"] = False
         stream["last_publish"] = time.monotonic()
 
@@ -165,9 +212,10 @@ class Lab:
             raise ValueError("This thread already has an active run")
         run = Run(uuid.uuid4().hex, sid, thread)
         options = trace_options or TraceOptions()
+        config = self.sessions[sid][0]
+        secret = config.api_key.get_secret_value() if config.api_key else ""
+        run.flow = ExecutionFlow([secret])
         if options.enabled:
-            config = self.sessions[sid][0]
-            secret = config.api_key.get_secret_value() if config.api_key else ""
             try:
                 run.trace = TraceLog(self.trace_dir / (run.id + ".jsonl"), options, [secret],
                                      {"run_id": run.id, "thread_id": thread, "options": options.model_dump()})
@@ -182,6 +230,8 @@ class Lab:
         config, agent = self.sessions[run.session_id]
         token = event_sink.set(run.record)
         trace_token = boundary_sink.set(run.trace)
+        run.record_flow("run_started", payload if isinstance(payload, dict) else
+                        {"resume": getattr(payload, "resume", None)})
         cfg = {"configurable": {"thread_id": run.thread_id}, "recursion_limit": config.recursion_limit}
         interrupted = False
         root_values = {}
@@ -189,9 +239,7 @@ class Lab:
         try:
             with TraceScope(run.trace) if run.trace else nullcontext():
                 # Preserve native graph namespaces and stream modes.
-                modes = ["updates", "values", "messages"]
-                if run.trace:
-                    modes += ["tasks", "checkpoints", "tools", "custom"]
+                modes = ["updates", "values", "messages", "tasks", "checkpoints", "tools", "custom"]
                 async for ns, mode, data in agent.astream(payload, config=cfg,
                         stream_mode=modes, subgraphs=True):
                     if not ns and mode == "values" and isinstance(data, dict):
@@ -200,6 +248,8 @@ class Lab:
                         interrupted = True
                     if run.trace:
                         run.trace.record("graph_" + mode, {"namespace": ns, "data": data})
+                    if mode != "messages":
+                        run.record_flow("graph_" + mode, data, ns)
                     if mode not in ("updates", "values", "messages"):
                         continue
                     if mode == "messages":
@@ -234,5 +284,6 @@ class Lab:
             if run.status != "finished":
                 run.result["answer"] = None
                 run.result["structured"] = None
+            run.record_flow("run_finished", run.result)
             run.record({"type": "result", "data": run.result})
             run.record({"type": "end", "status": run.status})

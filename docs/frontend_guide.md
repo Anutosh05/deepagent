@@ -23,6 +23,25 @@ The workspace has three views.
 3. **Inspect** displays live events and provides access to graph, state, MCP,
    checkpoint and debugging views. Cancel a running execution here.
 
+## Saved agent profiles
+
+In Configure, enter an agent name and description, then select **Save profile**.
+The profile includes the system prompt, model settings, tools, middleware and
+capabilities. Building an agent with a name also saves its profile. Select a
+profile to load it, edit it and select **Update profile** to save changes.
+Loading a profile requires building a new runtime session.
+
+Profiles are stored in `data/agent_profiles.sqlite`. The `data/` directory is
+ignored by Git, so profiles survive ordinary pulls and backend restarts in the
+same workspace. Git does not sync this database to another machine. Use
+**Export JSON** and **Import JSON** to move a saved profile or keep a backup.
+Exports contain the saved version, including the system prompt. Review it before
+sharing. Provider API keys are excluded from storage and exports and must be
+entered again when loading a profile that needs one.
+
+The local API provides `GET` and `POST /api/agent-profiles` and `GET`, `PUT`
+and `DELETE /api/agent-profiles/{id}`. Profile names must be unique.
+
 An info button beside a setting or view opens a keyboard-accessible dialog.
 The Documentation button opens a searchable reference inside the dashboard.
 Use Escape or the close button to dismiss an info dialog.
@@ -87,16 +106,16 @@ different configurations, so choose IDs deliberately.
 | Inspector view | Use |
 | --- | --- |
 | Timeline | Select an event to see its payload and namespace. Filter by event type. |
-| Graph | View the compiled nodes and possible edges. Conditional edges describe possible routes. |
+| Graph | Explore the live execution timeline or switch to compiled topology for possible routes. |
 | State | Inspect native values and updates emitted by the graph. |
-| Middleware | Inspect the lab's custom hook events. SDK middleware may require debugger breakpoints. |
+| Middleware | Inspect the lab's custom hook events. The live graph also captures instrumented SDK middleware hooks. |
 | MCP | List tools, resources and prompts. Manual calls permit only get_order, list_orders and search_documents. |
 | Checkpoints | Load up to 30 saved snapshots for the current thread. |
 | Approvals | Review the interrupted action and submit a decision for the same session and thread. |
 | Sources | Locate installed Python source for create_deep_agent, create_agent and StateGraph. |
 | Inventory | Inspect installed SDK versions and middleware classes. |
 
-The graph view describes possible structure. The timeline records actual
+The compiled topology describes possible structure. The live graph and timeline record actual
 execution. An interrupted run can be resumed from Approvals. The current UI
 submits one decision at a time. A custom JSON decision is available for
 supported cases. Inspect the pending action before approving it.
@@ -197,10 +216,12 @@ the run closes, choose JSONL, JSON or CSV and export the current filters or the
 entire trace. CSV stores context and payload as JSON cells. The download may
 contain sensitive prompts and tool data. Review it before sharing.
 
-Open Inspect, then Graph to drag nodes, select their details and zoom or fit the
-view. The default view collapses middleware paths. Enable **Show middleware
-nodes** for the compiled graph. SVG and JSON exports reflect the current layout
-and view. Mermaid exports the full compiled graph from the SDK.
+Open Inspect, then Graph to follow the live execution timeline. Select a card
+or arrow to inspect transferred data and correlation IDs. Drag cards, filter
+events, or disable Follow live to navigate manually. Enable All links to show
+every recorded parent connection. Switch to Compiled topology to inspect
+possible routes and expand middleware paths. See [Live execution graph](execution_graph.md)
+for capture boundaries, exports and limitations.
 
 After running an agent, Inspect displays **Agent output** above the timeline.
 The answer comes from the root graph's final state. Expand Tool results to view

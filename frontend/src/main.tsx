@@ -2,6 +2,7 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "@xyflow/react/dist/style.css";
 import { GraphExplorer } from "./GraphExplorer";
+import { ExecutionGraph } from "./ExecutionGraph";
 import { ContextView, type EventContext } from "./TraceContext";
 import "./style.css";
 import "./dark.css";
@@ -10,6 +11,7 @@ import { Icon, Info, InfoDialog, Field, type HelpTopic } from "./ui";
 import { fieldHelp, getTopic } from "./help";
 import { Documentation, experimentTopic } from "./Documentation";
 import { TraceSettings, TraceInspector, defaultTrace, type TraceOptions } from "./TraceInspector";
+import { AgentProfiles, type AgentProfile } from "./AgentProfiles";
 
 async function api(path:string, body?:unknown, method="POST") {
   const r = await fetch("/api"+path,{method:body===undefined?"GET":method,
@@ -55,6 +57,11 @@ function App() {
     return ()=>window.removeEventListener("storage",sync);
   },[]);
   const [config,setConfig] = useState(initial);
+  const [profiles,setProfiles] = useState<AgentProfile[]>([]);
+  const [profileId,setProfileId] = useState("");
+  const [profileName,setProfileName] = useState("");
+  const [profileDescription,setProfileDescription] = useState("");
+  const [profileBusy,setProfileBusy] = useState(false);
   const [presets,setPresets] = useState<Record<string,Partial<Config>>>({});
   const [sid,setSid] = useState("");
   const [graph,setGraph] = useState<Graph|null>(null);
@@ -76,6 +83,7 @@ function App() {
   const [saving,setSaving] = useState(false);
   const [notice,setNotice] = useState("");
   const [tab,setTab] = useState("Timeline");
+  const [graphView,setGraphView] = useState<"live"|"compiled">("live");
   const [extra,setExtra] = useState<unknown>(null);
   const [decision,setDecision] = useState('{"type":"approve"}');
   const [mcpName,setMcpName] = useState("get_order");
@@ -88,12 +96,71 @@ function App() {
   const [collapsed,setCollapsed] = useState<string[]>(groups.slice(1));
   const [mobileCatalog,setMobileCatalog] = useState(false);
   useEffect(()=>{api("/presets").then(setPresets).catch(e=>setNotice("Cannot reach backend: "+String(e)));},[]);
+  useEffect(()=>{api("/agent-profiles").then((rows:AgentProfile[])=>{
+    setProfiles(rows);
+    try {
+      const last=localStorage.getItem("deep-agents-profile");
+      const profile=rows.find(p=>p.id===last);
+      if(profile) loadProfile(profile);
+    } catch { /* Browser storage may be unavailable. */ }
+  }).catch(e=>setNotice("Cannot load saved profiles. Restart the backend to enable profile storage. "+String(e)));},[]);
+  const safeConfig=()=>Object.fromEntries(Object.entries(config).filter(([key])=>key!=="api_key"));
+  function rememberProfile(id:string) {
+    try {if(id)localStorage.setItem("deep-agents-profile",id);else localStorage.removeItem("deep-agents-profile");} catch { /* Optional preference. */ }
+  }
+  function newProfile() {setProfileId("");setProfileName("");setProfileDescription("");rememberProfile("");}
+  function loadProfile(p:AgentProfile) {
+    rememberProfile(p.id);
+    setProfileId(p.id);setProfileName(p.name);setProfileDescription(p.description);
+    setConfig({...initial,...p.config,api_key:""});setDirty(true);setGraph(null);
+    setEvents([]);setSelected(null);setRun("");setTraceRun("");setResult(null);
+    setPrompt((guides[p.config.scenario??"basic"]??guides.basic).prompt);
+    setView("Configure");setNotice("Profile loaded. Enter a provider key if needed, then build the agent.");
+  }
+  async function persistProfile() {
+    const payload={name:profileName.trim(),description:profileDescription,config:safeConfig()};
+    const p:AgentProfile=profileId?await api("/agent-profiles/"+profileId,payload,"PUT"):await api("/agent-profiles",payload);
+    setProfiles(old=>[...old.filter(x=>x.id!==p.id),p].sort((a,b)=>a.name.localeCompare(b.name)));
+    setProfileId(p.id);setProfileName(p.name);rememberProfile(p.id);
+  }
+  async function saveProfile() {
+    setProfileBusy(true);
+    try {await persistProfile();setNotice("Agent profile saved locally.");}
+    catch(e){setNotice("Could not save profile: "+String(e));}
+    finally {setProfileBusy(false);}
+  }
+  async function deleteProfile() {
+    if(!profileId||!window.confirm("Delete this saved agent profile?")) return;
+    setProfileBusy(true);
+    try {await api("/agent-profiles/"+profileId,{},"DELETE");setProfiles(p=>p.filter(x=>x.id!==profileId));newProfile();setNotice("Saved profile deleted.");}
+    catch(e){setNotice(String(e));} finally {setProfileBusy(false);}
+  }
+  function exportProfile() {
+    const p=profiles.find(x=>x.id===profileId); if(!p) return;
+    const {name,description,config:stored}=p;
+    const {api_key: _key,...clean}=stored;
+    const url=URL.createObjectURL(new Blob([JSON.stringify({name,description,config:clean},null,2)],{type:"application/json"}));
+    const a=document.createElement("a");a.href=url;a.download="agent-profile-"+p.id+".json";a.click();
+    setTimeout(()=>URL.revokeObjectURL(url),1000);
+  }
+  async function importProfile(file:File) {
+    setProfileBusy(true);
+    try {
+      const data=JSON.parse(await file.text());
+      if(!data||typeof data!=="object"||!data.config||typeof data.config!=="object") throw new Error("Invalid profile JSON");
+      const {api_key: _key,...clean}=data.config;
+      const p:AgentProfile=await api("/agent-profiles",{name:data.name,description:data.description??"",config:clean});
+      setProfiles(old=>[...old,p].sort((a,b)=>a.name.localeCompare(b.name)));loadProfile(p);
+      setNotice("Agent profile imported and saved locally.");
+    } catch(e){setNotice("Could not import profile: "+String(e));} finally {setProfileBusy(false);}
+  }
   const guide = guides[config.scenario] ?? guides.basic;
   function change<K extends keyof Config>(key:K,value:Config[K]) {
     setConfig(c=>({...c,[key]:value})); setDirty(true);
   }
   function choose(name:string) {
     if (!presets[name]) return;
+    newProfile();
     setConfig(c=>({...initial,...presets[name],api_key:c.api_key,mode:c.mode,model:c.model,
       azure_endpoint:c.azure_endpoint,azure_deployment:c.azure_deployment,azure_api_style:c.azure_api_style,azure_auth:c.azure_auth,
       azure_api_version:c.azure_api_version,azure_send_temperature:c.azure_send_temperature}));
@@ -116,6 +183,10 @@ function App() {
       setTab("Timeline"); setEvents([]); setSelected(null);
       setRun(""); setTraceRun(""); setResult(null);
       setView("Run");
+      if(profileName.trim()) {
+        try {await persistProfile();setNotice(["Agent built and profile saved locally.",...result.warnings].join(" "));}
+        catch(e){setNotice("Agent built, but profile could not be saved: "+String(e));}
+      }
       return true;
     } catch(e) {setNotice("Could not build agent: "+String(e)); return false;}
     finally {setSaving(false);}
@@ -124,7 +195,7 @@ function App() {
     streamRef.current?.close();
     if(timerRef.current) clearTimeout(timerRef.current);
     setResult(null);
-    setRun(id); setEvents([]); setSelected(null); setBusy(true); setTab("Timeline");
+    setRun(id); setEvents([]); setSelected(null); setBusy(true); setTab("Graph"); setGraphView("live");
     setTraceRun(trace.enabled?id:"");
     const stream = new EventSource("/api/runs/"+id+"/events");
     streamRef.current=stream;
@@ -198,7 +269,7 @@ function App() {
   const ready=Boolean(sid&&!dirty);
 
   function renderInspector() {
-    const visible=events.filter(e=>e.type.toLowerCase().includes(filter.toLowerCase())&&
+    const visible=events.filter(e=>e.type!=="flow"&&e.type.toLowerCase().includes(filter.toLowerCase())&&
       (tab==="Timeline"||(tab==="State"?["values","updates"].includes(e.type):["before_model","after_model","model_request","tool_request","tool_finished"].includes(e.type))));
     return <section className="panel inspector">
       {sectionHead("activity","Execution inspector","Explore the runtime, state and connected tools.","inspect")}
@@ -209,7 +280,14 @@ function App() {
       <div className="inspect-heading"><div className="heading-line"><h3>{tab}</h3>{info(tab)}</div>
         <p>{tabHelp[tab]}</p></div>
       {tab==="Deep trace"&&<TraceInspector runId={traceRun} busy={busy} onHelp={setHelp}/>}
-      {tab==="Graph"&&<GraphExplorer graph={graph} theme={theme} onHelp={setHelp}/>}
+      {tab==="Graph"&&<>
+        <div className="flow-toolbar">
+          <button className={graphView==="live"?"primary":"outline-button"} onClick={()=>setGraphView("live")}>Live execution</button>
+          <button className={graphView==="compiled"?"primary":"outline-button"} onClick={()=>setGraphView("compiled")}>Compiled topology</button>
+        </div>
+        {graphView==="live"?<ExecutionGraph events={events} run={run} busy={busy} theme={theme} onHelp={setHelp}/>:
+          <GraphExplorer graph={graph} theme={theme} onHelp={setHelp}/>}
+      </>}
       {["Timeline","State","Middleware"].includes(tab)&&<>
         {field("Filter events","Timeline",<input placeholder="Filter by event type" value={filter} onChange={e=>setFilter(e.target.value)}/>)}
         <div className="event-split"><div className="event-list">
@@ -287,6 +365,10 @@ function App() {
         {notice&&<div className="notice" role="status"><Icon name="info" size={18}/><span>{notice}</span>
           <button className="icon-button" aria-label="Dismiss status" onClick={()=>setNotice("")}><Icon name="close" size={16}/></button></div>}
         {view==="Configure"&&<div className="view-content">
+          <AgentProfiles profiles={profiles} id={profileId} name={profileName} description={profileDescription}
+            disabled={busy||saving||profileBusy} onName={setProfileName} onDescription={setProfileDescription}
+            onLoad={loadProfile} onNew={newProfile} onSave={()=>void saveProfile()} onDelete={()=>void deleteProfile()}
+            onExport={exportProfile} onImport={file=>void importProfile(file)} onHelp={setHelp}/>
           <section className="panel">
             {sectionHead("cpu","Model configuration","Select the model that will power this experiment.","configure")}
             <div className="provider-grid">{([
@@ -338,7 +420,7 @@ function App() {
           {guide.mcp&&<div className="callout warning"><Icon name="info" size={18}/><p>Start <code>run_mcp_server.py</code> before building this experiment.</p></div>}
           <div className="action-bar"><div><strong>Build configuration</strong><small>{ready?"Current agent is ready to run.":"Compile the agent with the selected settings."}</small></div>
             <div className="action-buttons"><button className="outline-button" disabled={busy||saving} onClick={clear}>Clear session</button>{info("clear")}
-              <button className="primary" disabled={busy||saving} onClick={save}><Icon name="layers" size={17}/>{saving?"Building…":"Build agent"}</button>{info("build")}</div></div>
+              <button className="primary" disabled={busy||saving||profileBusy} onClick={save}><Icon name="layers" size={17}/>{saving?"Building…":"Build agent"}</button>{info("build")}</div></div>
         </div>}
         {view==="Run"&&<div className="view-content"><section className="panel">
           {sectionHead("play","Run an experiment","Send a message to the configured agent.","run")}

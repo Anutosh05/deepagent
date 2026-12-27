@@ -1,0 +1,76 @@
+import pytest
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.store.memory import InMemoryStore
+from langchain_core.messages import AIMessageChunk
+
+from backend.config import SessionConfig
+from backend.debugging.execution_flow import ExecutionFlow
+from backend.runtime import Lab, Run
+
+
+def test_flow_redacts_payload_and_correlates_invocations():
+    flow = ExecutionFlow(["private-value"])
+    first = flow.add("middleware_enter", {"call_id": "outer", "middleware": "Example",
+                     "hook": "wrap_model_call", "input": {"api_key": "private-value"}})
+    call = flow.add("model_call", {"call_id": "model", "parent_call_id": "outer",
+                    "messages": ["private-value"]})
+    result = flow.add("model_result", {"call_id": "model", "result": "done"})
+    assert first["payload"]["input"]["api_key"] == "[REDACTED]"
+    assert call["payload"]["messages"] == ["[REDACTED]"]
+    assert {"id": first["id"], "relation": "enclosing middleware"} in call["parents"]
+    assert {"id": call["id"], "relation": "same invocation"} in result["parents"]
+
+
+def test_stream_updates_one_flow_card():
+    run = Run("r", "s", "t")
+    meta = {"langgraph_node": "model", "langgraph_step": 1}
+    run.record_message((), AIMessageChunk(content="Hello", id="m"), meta)
+    run.record_message((), AIMessageChunk(content=" world", id="m"), meta)
+    run.finish_messages()
+    assert len(run.flow_events) == 1
+    card = run.flow_events[0]
+    assert card["data"]["payload"]["message"]["content"] == "Hello world"
+    assert card["data"]["complete"] is True
+    assert card["revision"] > card["seq"]
+
+
+@pytest.mark.asyncio
+async def test_real_parallel_run_records_sdk_middleware_and_tool_routes():
+    lab = Lab(InMemorySaver(), InMemoryStore())
+    session = await lab.configure(SessionConfig(scenario="parallel", tools=["local"], middleware=["observe", "retry"]))
+    rid = lab.start(session["session_id"], "flow-test", {"messages": [{"role": "user", "content": "Calculate"}]})
+    run = lab.runs[rid]
+    await run.task
+    assert run.status == "finished"
+    rows = run.flow.rows
+    assert rows[0]["kind"] == "run_started" and rows[-1]["kind"] == "run_finished"
+    kinds = {r["kind"] for r in rows}
+    assert {"graph_tasks", "graph_updates", "graph_checkpoints", "graph_messages",
+            "middleware_enter", "middleware_exit", "model_call", "model_result",
+            "tool_call", "tool_result"} <= kinds
+    middleware = {r["payload"]["middleware"] for r in rows if r["kind"] == "middleware_enter"}
+    assert {"FilesystemMiddleware", "TodoListMiddleware", "ObserveMiddleware"} <= middleware
+    calls = [r for r in rows if r["kind"] == "tool_call"]
+    assert {r["tool_call_id"] for r in calls} == {"parallel-0", "parallel-1"}
+    for call in calls:
+        assert any(p["relation"] == "same tool call" and rows[p["id"]-1]["kind"] == "model_result"
+                   for p in call["parents"])
+    assert not any(e["type"] == "flow_warning" for e in run.events)
+
+
+def test_flow_api_pagination_and_sse(tmp_path, monkeypatch):
+    import backend.api.app as app_module
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setattr(app_module, "ROOT", tmp_path)
+    with TestClient(app_module.create_app(), base_url="http://127.0.0.1:8000") as client:
+        session = client.post("/api/sessions", json={"scenario": "calculator", "tools": ["local"]}).json()
+        run = client.post("/api/runs", json={"session_id": session["session_id"],
+                          "thread_id": "api-flow", "message": "Calculate"}).json()["run_id"]
+        stream = client.get(f"/api/runs/{run}/events")
+        assert stream.status_code == 200 and '"type": "flow"' in stream.text
+        first = client.get(f"/api/runs/{run}/flow?limit=2").json()
+        assert first["has_more"] and len(first["events"]) == 2
+        second = client.get(f"/api/runs/{run}/flow?after={first['next_after']}&limit=2").json()
+        assert second["events"][0]["id"] > first["next_after"]
+        assert client.get(f"/api/runs/{run}/flow?limit=0").status_code == 400

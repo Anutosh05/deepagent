@@ -277,3 +277,24 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; line-heig
   .stage-nav { gap: 18px; }
   .docs-content { padding: 20px 14px; }
 }
+.flow-toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:12px 0; }
+.flow-toolbar label { display:flex; align-items:center; gap:6px; color:var(--ink); font-size:14px; }
+.flow-toolbar input:not([type="checkbox"]), .flow-toolbar select {
+  padding:8px 10px; border:1px solid var(--line); border-radius:8px; background:var(--surface); color:var(--ink);
+}
+.flow-legend { display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin:10px 0; color:var(--muted); font-size:12px; }
+.flow-legend span { display:flex; align-items:center; gap:5px; }
+.flow-legend i { width:9px; height:9px; border-radius:50%; }
+.flow-canvas { height:clamp(440px,65vh,800px); }
+.flow-card { box-sizing:border-box; width:230px; height:110px; background:var(--surface); color:var(--ink);
+  border:1px solid var(--line); border-left:4px solid; border-radius:8px; padding:8px 10px; }
+.flow-card.active { outline:2px solid var(--accent); }
+.flow-card-meta { display:flex; justify-content:space-between; font-size:10px; color:var(--muted); }
+.flow-card strong { display:block; font-size:14px; margin:5px 0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.flow-card-route { font-size:11px; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.flow-card-preview { margin-top:5px; font-size:11px; color:var(--ink); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.flow-detail { margin-top:12px; max-height:none; color:var(--ink); }
+.flow-detail details { margin:10px 0; }
+.flow-detail summary { cursor:pointer; font-weight:600; }
+.flow-detail pre { max-height:420px; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; }
+.flow-message { margin:8px 0; padding:8px 12px; border-left:3px solid var(--accent); background:var(--tint); border-radius:4px; }

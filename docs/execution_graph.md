@@ -1,0 +1,74 @@
+# Live execution graph
+
+Build an agent, run it, and open **Inspect → Graph → Live execution**. The
+dashboard opens the graph when a run starts. The graph grows as events arrive,
+even when Deep trace is disabled. The separate **Compiled topology** view shows
+possible graph routes from the SDK.
+
+## Reading the graph
+
+Each card represents one observed boundary. Cards are ordered by capture time
+from top to bottom. Colors identify graph, middleware, model, tool, message,
+state, checkpoint and runtime events. The card shows the sender and receiver
+when reported by the runtime. Select it to inspect the trigger, graph scope,
+step, IDs and captured payload. Message routes identify the role, sender,
+recipient, content and tool calls when available.
+
+Select an arrow to inspect the source and destination payloads. Solid links use
+an invocation, tool-call, task, enclosing middleware or node association.
+Dashed links indicate observed order or a path through filtered events. An
+ordering link does not prove a causal dependency, especially during parallel
+execution. The default shows one parent per event. Enable **All links** to
+display all recorded associations.
+
+Use the category and search filters to narrow the graph. Hidden events remain
+in the underlying recording. Drag cards to arrange them, pan or zoom the canvas,
+and use **Fit view** or **Reset positions** as needed. **Follow live** tracks
+the newest visible event. Manual navigation disables following.
+
+## Captured boundaries
+
+The runtime records submission and completion, LangGraph task scheduling and
+completion, state updates and snapshots, checkpoints, custom events, tool
+stream events, and model and tool invocation boundaries. Instrumented middleware
+records hook entry, exit and errors with inputs and outputs. Hooks in the
+assembled main-agent middleware stack are instrumented, including SDK defaults.
+The lab also observes its custom middleware and model/tool wrappers.
+
+Streamed chunks for the same message and graph scope update one card. Native
+message chunks remain available in Deep trace when enabled. Parallel tool calls
+are correlated by tool-call ID where the SDK supplies it.
+
+The graph observes SDK boundaries. It cannot show every operation inside a
+provider, remote MCP server, native library or an uninstrumented nested agent.
+Some SDK events do not supply sender, receiver or causal IDs. Those connections
+use observed order or report unknown attribution. SDK middleware interception
+depends on the installed Deep Agents construction API. If that API changes,
+the lab falls back to instrumenting explicitly supplied middleware. The graph
+still receives native graph events.
+
+## Export and retention
+
+**JSON** and **Mermaid** export the full captured event graph. **SVG** exports
+the currently visible layout, including dragged positions and visible links.
+Exports can contain sensitive prompts, tool results and state. Known credential
+fields and configured provider keys are redacted in flow snapshots. Review
+exports before sharing them.
+
+Flow data is held in process memory for the lifetime of the backend. Restarting
+the backend removes live graph recordings. Snapshots have depth, item, string
+and node-budget limits and mark truncated values. Large runs can consume
+significant memory. Use Deep trace for a separate on-disk trace when needed.
+
+## API and implementation
+
+`GET /api/runs/{run_id}/flow?after=0&limit=200` returns ordered flow events,
+`next_after`, `has_more` and run status. The cursor is the flow event ID.
+The existing run SSE stream also delivers `flow` events and revisions of
+streamed messages. Fetching pages recovers the current retained history.
+
+`backend/debugging/execution_flow.py` creates events and associations.
+`backend/middleware/flow_hooks.py` instruments middleware hooks during agent
+construction. `backend/middleware/deep_observe.py` captures model and tool
+boundaries. `backend/runtime.py` consumes graph streams and manages run
+events. `frontend/src/ExecutionGraph.tsx` renders the interactive graph.

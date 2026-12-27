@@ -44,6 +44,11 @@ Choose Scripted mode for free local experiments. For Azure OpenAI, select it
 in the dashboard and enter your resource endpoint, deployment name and API
 key, or use Microsoft Entra ID. See [Azure setup](docs/azure_openai.md).
 
+In **Configure**, save named agent profiles to retain descriptions and settings
+across restarts and Git pulls. Profiles live in the ignored local `data/` folder.
+Use JSON export and import to transfer them between machines. API keys are never
+included in saved profiles.
+
 ## Subsequent runs
 
 Start the backend with the command above. Rebuild the frontend after changing

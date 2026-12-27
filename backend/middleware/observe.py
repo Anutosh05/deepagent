@@ -3,11 +3,12 @@ from time import perf_counter
 from langchain.agents.middleware import AgentMiddleware
 
 event_sink = ContextVar("event_sink", default=None)
+active_boundary = ContextVar("active_boundary", default=None)
 
 def emit(kind, **data):
     sink = event_sink.get()
     if sink:
-        sink({"type": kind, **data})
+        sink({"type": kind, **data, "parent_call_id": active_boundary.get()})
 
 class ObserveMiddleware(AgentMiddleware):
     """Hooks surround model and tool calls. They need not be graph nodes."""

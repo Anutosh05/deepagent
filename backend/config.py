@@ -1,5 +1,5 @@
 from typing import Literal
-from pydantic import BaseModel, Field, SecretStr
+from pydantic import BaseModel, Field, SecretStr, field_validator
 
 class SessionConfig(BaseModel):
     # Secrets live only in process memory. Never serialize this model into traces.
@@ -26,6 +26,20 @@ class SessionConfig(BaseModel):
     memory: bool = False
     skills: bool = False
     backend: Literal["state", "store"] = "state"
+
+class AgentProfileWrite(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    description: str = Field(default="", max_length=2000)
+    config: SessionConfig
+
+    @field_validator("name")
+    @classmethod
+    def normalize_name(cls, value):
+        value = value.strip()
+        if not value:
+            raise ValueError("Agent name is required")
+        return value
+
 
 class TraceOptions(BaseModel):
     enabled: bool = False

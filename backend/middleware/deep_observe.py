@@ -3,6 +3,7 @@ from time import perf_counter
 from uuid import uuid4
 from langchain.agents.middleware import AgentMiddleware
 from backend.debugging.deep_trace import boundary_sink
+from backend.middleware.observe import event_sink, active_boundary
 
 
 def runtime_context():
@@ -17,7 +18,22 @@ def runtime_context():
 
 
 def record(sink, kind, data):
-    sink.record(kind, {**data, "runtime_context": runtime_context()})
+    context = runtime_context()
+    if sink:
+        sink.record(kind, {**data, "runtime_context": context})
+    live = event_sink.get()
+    if live:
+        live_data = dict(data)
+        if kind == "model_result" and hasattr(live_data.get("result"), "result"):
+            response = live_data["result"]
+            live_data["result"] = {"messages": response.result,
+                                   "structured_response": getattr(response, "structured_response", None)}
+        live_data["parent_call_id"] = active_boundary.get()
+        live({"type": "flow_boundary", "kind": kind, "data": live_data, "runtime_context": context})
+
+
+def observing():
+    return boundary_sink.get() is not None or event_sink.get() is not None
 
 
 def model_input(request):
@@ -39,7 +55,7 @@ def model_input(request):
 class DeepObserveMiddleware(AgentMiddleware):
     def wrap_model_call(self, request, handler):
         sink = boundary_sink.get()
-        if not sink:
+        if not observing():
             return handler(request)
         call_id, start = uuid4().hex, perf_counter()
         record(sink, "model_call", {"call_id": call_id, **model_input(request)})
@@ -55,7 +71,7 @@ class DeepObserveMiddleware(AgentMiddleware):
 
     async def awrap_model_call(self, request, handler):
         sink = boundary_sink.get()
-        if not sink:
+        if not observing():
             return await handler(request)
         call_id, start = uuid4().hex, perf_counter()
         record(sink, "model_call", {"call_id": call_id, **model_input(request)})
@@ -71,7 +87,7 @@ class DeepObserveMiddleware(AgentMiddleware):
 
     def wrap_tool_call(self, request, handler):
         sink = boundary_sink.get()
-        if not sink:
+        if not observing():
             return handler(request)
         call_id, start = uuid4().hex, perf_counter()
         record(sink, "tool_call", {"call_id": call_id, "tool_call": request.tool_call})
@@ -87,7 +103,7 @@ class DeepObserveMiddleware(AgentMiddleware):
 
     async def awrap_tool_call(self, request, handler):
         sink = boundary_sink.get()
-        if not sink:
+        if not observing():
             return await handler(request)
         call_id, start = uuid4().hex, perf_counter()
         record(sink, "tool_call", {"call_id": call_id, "tool_call": request.tool_call})
