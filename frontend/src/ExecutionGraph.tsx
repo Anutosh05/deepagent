@@ -1,4 +1,4 @@
-import React, { memo, useEffect, useMemo, useRef, useState } from "react";
+import React, { memo, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { ReactFlow, Background, Controls, Handle, Position, MarkerType, useNodesState,
   type Node, type Edge, type ReactFlowInstance, type NodeProps } from "@xyflow/react";
 import type { EventRow } from "./catalog";
@@ -13,6 +13,15 @@ type FlowEvent = {
 const lanes = ["graph","middleware","model","tools","messages","state","memory","runtime"];
 const colors:Record<string,string> = {graph:"#6479ca",middleware:"#a36ac7",model:"#397fc4",
   tools:"#c07b36",messages:"#299b86",state:"#667c94",memory:"#ac668c",runtime:"#777c89"};
+const knownKinds:Record<string,string[]> = {
+  graph:["run_started","run_finished","graph_tasks"],
+  middleware:["middleware_enter","middleware_exit","middleware_error","before_model","after_model","graph_tasks"],
+  model:["model_request","model_call","model_result","model_error","model_duration"],
+  tools:["tool_request","tool_finished","tool_call","tool_result","tool_error","tool_duration","graph_tools"],
+  messages:["graph_messages"], state:["graph_updates","graph_values"],
+  memory:["graph_checkpoints"], runtime:["graph_custom"]
+};
+const kindKey=(category:string,kind:string)=>category+":"+kind;
 const column:Record<string,number> = {graph:0,runtime:0,middleware:1,model:2,tools:2,messages:3,state:3,memory:3};
 const help:HelpTopic = {title:"Live execution graph",summary:"Each card is an observed runtime event. Select a card or connection to inspect its data.",
   details:["Solid connections correlate a task, invocation or tool call. Dashed connections show observed order when the runtime supplies no causal ID.",
@@ -100,15 +109,78 @@ function svg(nodes:Node[], edges:Edge[]) {
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${minX} ${minY} ${w} ${h}" font-family="Arial"><defs><marker id="a" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#77849b"/></marker></defs>${lines}${boxes}</svg>`;
 }
 
-export function ExecutionGraph({events,run,busy,theme,onHelp}:{events:EventRow[];run:string;busy:boolean;theme:"light"|"dark";onHelp:(t:HelpTopic)=>void}) {
+export function ExecutionGraph({events,run,busy,theme,onHelp,experimentsCollapsed,onToggleExperiments}:{
+  events:EventRow[];run:string;busy:boolean;theme:"light"|"dark";onHelp:(t:HelpTopic)=>void;
+  experimentsCollapsed:boolean;onToggleExperiments:()=>void
+}) {
   const [history,setHistory]=useState<FlowEvent[]>([]);
-  const [category,setCategory]=useState("all"),[search,setSearch]=useState("");
+  const [categories,setCategories]=useState<string[]>(lanes),[excluded,setExcluded]=useState<string[]>([]);
+  const [search,setSearch]=useState("");
+  const deferredSearch=useDeferredValue(search.trim().toLowerCase());
+  const [focus,setFocus]=useState(false);
+  const [fullscreen,setFullscreen]=useState(false);
+  const [fullscreenFilters,setFullscreenFilters]=useState(false);
+  const [inspectorSize,setInspectorSize]=useState(36);
+  const [narrow,setNarrow]=useState(()=>window.matchMedia("(max-width: 760px)").matches);
+  const [inspectorCollapsed,setInspectorCollapsed]=useState(false);
   const [follow,setFollow]=useState(true);
   const [allLinks,setAllLinks]=useState(false);
   const [selected,setSelected]=useState<{node?:number;edge?:string}|null>(null);
   const [nodes,setNodes,onNodesChange]=useNodesState<Node>([]);
   const positions=useRef(new Map<string,{x:number;y:number}>());
   const instance=useRef<ReactFlowInstance|null>(null);
+  const canvas=useRef<HTMLDivElement>(null);
+  const detail=useRef<HTMLDivElement>(null);
+  const root=useRef<HTMLDivElement>(null);
+  const workbench=useRef<HTMLDivElement>(null);
+  const fullscreenButton=useRef<HTMLButtonElement>(null);
+  const nativeFullscreen=useRef(false);
+  const savedViewport=useRef<ReturnType<ReactFlowInstance["getViewport"]>|null>(null);
+  const wasFullscreen=useRef(false);
+  const enterFullscreen=()=>{
+    savedViewport.current=instance.current?.getViewport()??null;
+    setFocus(false);setInspectorCollapsed(false);setFullscreenFilters(false);setFullscreen(true);
+    if(root.current?.requestFullscreen&&document.fullscreenEnabled) {
+      void root.current.requestFullscreen().catch(()=>{/* Use the viewport fallback. */});
+    }
+  };
+  const exitFullscreen=()=>{
+    if(document.fullscreenElement===root.current)void document.exitFullscreen().catch(()=>{});
+    nativeFullscreen.current=false;setFullscreen(false);
+    requestAnimationFrame(()=>fullscreenButton.current?.focus());
+  };
+  useEffect(()=>{
+    const changed=()=>{
+      if(document.fullscreenElement===root.current)nativeFullscreen.current=true;
+      else if(nativeFullscreen.current) {
+        nativeFullscreen.current=false;setFullscreen(false);
+        requestAnimationFrame(()=>fullscreenButton.current?.focus());
+      }
+    };
+    const media=window.matchMedia("(max-width: 760px)");
+    const resized=()=>setNarrow(media.matches);
+    document.addEventListener("fullscreenchange",changed);
+    media.addEventListener("change",resized);
+    return ()=>{document.removeEventListener("fullscreenchange",changed);media.removeEventListener("change",resized);};
+  },[]);
+  useEffect(()=>{
+    if(!fullscreen)return;
+    const previous=document.body.style.overflow;
+    document.body.style.overflow="hidden";
+    const key=(e:KeyboardEvent)=>{
+      if(e.key==="Escape"&&!document.fullscreenElement) {setFullscreen(false);requestAnimationFrame(()=>fullscreenButton.current?.focus());}
+      if(e.key==="Tab"&&root.current) {
+        const items=[...root.current.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), summary, [tabindex="0"]')]
+          .filter(el=>el.getClientRects().length>0);
+        if(!items.length)return;
+        if(e.shiftKey&&document.activeElement===items[0]) {e.preventDefault();items[items.length-1].focus();}
+        else if(!e.shiftKey&&document.activeElement===items[items.length-1]) {e.preventDefault();items[0].focus();}
+      }
+    };
+    window.addEventListener("keydown",key);
+    return ()=>{document.body.style.overflow=previous;window.removeEventListener("keydown",key);};
+  },[fullscreen]);
+  const resizeInspector=(value:number)=>setInspectorSize(Math.max(25,Math.min(60,value)));
   const [initialized,setInitialized]=useState(false);
   useEffect(()=>{
     setHistory([]);setSelected(null);positions.current.clear();
@@ -138,75 +210,218 @@ export function ExecutionGraph({events,run,busy,theme,onHelp}:{events:EventRow[]
     for(const e of events) if(e.type==="flow") {const r=e.data as FlowEvent;map.set(r.id,r);}
     return [...map.values()].sort((a,b)=>a.id-b.id);
   },[history,events]);
-  const visible=useMemo(()=>rows.filter(r=>(category==="all"||r.category===category)&&
-    (!search||[r.kind,r.source,r.target,r.scope,r.node,r.trigger].join(" ").toLowerCase().includes(search.toLowerCase()))),[rows,category,search]);
+  const kinds=useMemo(()=>{
+    const result:Record<string,Set<string>>=Object.fromEntries(lanes.map(c=>[c,new Set(knownKinds[c]??[])]));
+    for(const r of rows) (result[r.category]??=new Set()).add(r.kind);
+    return result;
+  },[rows]);
+  const counts=useMemo(()=>{
+    const result:Record<string,number>={};
+    for(const r of rows) result[r.category]=(result[r.category]??0)+1;
+    return result;
+  },[rows]);
+  const toggleCategory=(c:string)=>setCategories(old=>old.includes(c)?old.filter(x=>x!==c):[...old,c]);
+  const toggleKind=(c:string,k:string)=>setExcluded(old=>old.includes(kindKey(c,k))
+    ?old.filter(x=>x!==kindKey(c,k)):[...old,kindKey(c,k)]);
+  const setGroupKinds=(c:string,enabled:boolean)=>setExcluded(old=>{
+    const keys=new Set([...(kinds[c]??[])].map(k=>kindKey(c,k)));
+    return [...old.filter(k=>!keys.has(k)),...(enabled?[]:keys)];
+  });
+  const visible=useMemo(()=>rows.filter(r=>categories.includes(r.category)&&!excluded.includes(kindKey(r.category,r.kind))&&
+    (!deferredSearch||[r.kind,r.source,r.target,r.scope,r.node,r.trigger].join(" ").toLowerCase().includes(deferredSearch))),
+    [rows,categories,excluded,deferredSearch]);
+  const topologyKey=useMemo(()=>JSON.stringify([rows.map(r=>[r.id,r.parents]),visible.map(r=>r.id)]),[rows,visible]);
   const edges=useMemo(()=>{
     const shown=new Set(visible.map(r=>r.id)), byId=new Map(rows.map(r=>[r.id,r]));
     const output:Edge[]=[];
     const keys=new Set<string>();
-    for(const row of visible) {
-      const visit=(id:number,relation:string,via:number,seen:Set<number>)=>{
-        if(seen.has(id))return;
-        if(shown.has(id)) {
-          const key=`${id}-${row.id}`;
-          if(!keys.has(key)) {keys.add(key);output.push({id:key,source:String(id),target:String(row.id),
-            markerEnd:{type:MarkerType.ArrowClosed},style:{stroke:relation==="observed order"||via?"#8993a5":"#627ad1",
-              strokeWidth:2,...(relation==="observed order"||via?{strokeDasharray:"5 5"}:{})},
-            data:{relation,via,order:relation==="observed order"||via>0}});}
-        } else {
-          const parent=byId.get(id);if(parent)for(const p of parent.parents)visit(p.id,p.relation,via+1,new Set([...seen,id]));
+    const add=(id:number,target:number,relation:string,via:number)=>{
+      const key=`${id}-${target}`;
+      if(keys.has(key))return;
+      keys.add(key);output.push({id:key,source:String(id),target:String(target),
+        markerEnd:{type:MarkerType.ArrowClosed},style:{stroke:relation==="observed order"||via?"#8993a5":"#627ad1",
+          strokeWidth:2,...(relation==="observed order"||via?{strokeDasharray:"5 5"}:{})},
+        data:{relation,via,order:relation==="observed order"||via>0}});
+    };
+    if(!allLinks) {
+      // Event IDs are assigned in capture order, so parents have already been visited.
+      const nearest=new Map<number,{id:number;via:number}>();
+      for(const r of rows) {
+        let best:{id:number;via:number;relation:string}|undefined;
+        for(const p of r.parents) {
+          const candidate=nearest.get(p.id);
+          if(candidate&&(!best||candidate.via<best.via))best={...candidate,relation:p.relation};
         }
-      };
-      for(const p of (allLinks?row.parents:row.parents.slice(0,1)))visit(p.id,p.relation,0,new Set([row.id]));
+        if(shown.has(r.id)) {
+          if(best)add(best.id,r.id,best.relation,best.via);
+          nearest.set(r.id,{id:r.id,via:0});
+        } else if(best)nearest.set(r.id,{id:best.id,via:best.via+1});
+      }
+      return output;
+    }
+    for(const row of visible) {
+      const parents=(r:FlowEvent)=>r.parents;
+      const queue=parents(row).map(p=>({...p,via:0}));
+      const seen=new Set<number>([row.id]);
+      for(let i=0;i<queue.length;i++) {
+        const {id,relation,via}=queue[i];
+        if(seen.has(id))continue;
+        seen.add(id);
+        if(shown.has(id)) {
+          add(id,row.id,relation,via);
+        } else {
+          const parent=byId.get(id);
+          if(parent)for(const p of parents(parent))queue.push({id:p.id,relation,via:via+1});
+        }
+      }
     }
     return output;
-  },[visible,rows,allLinks]);
+  // Payload revisions do not change graph connections.
+  },[topologyKey,allLinks]);
   useEffect(()=>{
-    setNodes(visible.map((r,i)=>({id:String(r.id),type:"event",data:{row:r},
-      position:positions.current.get(String(r.id))??{x:laneX(r),y:i*ROW_HEIGHT},
-      selected:selected?.node===r.id,draggable:true})));
+    setNodes(previous=>{
+      const existing=new Map(previous.map(n=>[n.id,n]));
+      return visible.map((r,i)=>{
+        const id=String(r.id), old=existing.get(id), isSelected=selected?.node===r.id;
+        const position=positions.current.get(id)??{x:laneX(r),y:i*ROW_HEIGHT};
+        if(old&&old.data.row===r&&old.selected===isSelected&&old.position.x===position.x&&old.position.y===position.y)return old;
+        return {id,type:"event",data:{row:r},position,width:230,height:CARD_HEIGHT,selected:isSelected,draggable:true};
+      });
+    });
   },[visible,selected,setNodes]);
+  const lastVisible=visible[visible.length-1]?.id;
+  useEffect(()=>{
+    if(fullscreen===wasFullscreen.current)return;
+    wasFullscreen.current=fullscreen;
+    let inner=0;
+    const frame=requestAnimationFrame(()=>{inner=requestAnimationFrame(()=>{
+      if(!fullscreen) {
+        if(savedViewport.current)void instance.current?.setViewport(savedViewport.current,{duration:0});
+        return;
+      }
+      const index=selected?.node?visible.findIndex(r=>r.id===selected.node):visible.length-1;
+      const row=visible[index];if(!row)return;
+      const p=positions.current.get(String(row.id))??{x:laneX(row),y:index*ROW_HEIGHT};
+      void instance.current?.setCenter(p.x+115,p.y+CARD_HEIGHT/2,{zoom:0.85,duration:0});
+    });});
+    return ()=>{cancelAnimationFrame(frame);cancelAnimationFrame(inner);};
+  },[fullscreen]);
   useEffect(()=>{
     if(follow&&initialized&&visible.length&&instance.current) {
       const r=visible[visible.length-1], p=positions.current.get(String(r.id))??{
         x:laneX(r),y:(visible.length-1)*ROW_HEIGHT};
-      instance.current.setCenter(495,p.y+CARD_HEIGHT/2,{zoom:0.72,duration:0});
+      const center=(canvas.current?.clientWidth??0)>=760?495:p.x+115;
+      instance.current.setCenter(center,p.y+CARD_HEIGHT/2,{zoom:0.72,duration:0});
     }
-  },[visible,follow,initialized]);
+  // A growing message updates its card without moving the viewport.
+  },[lastVisible,follow,initialized, categories,excluded,deferredSearch,focus,experimentsCollapsed,inspectorCollapsed]);
+  useEffect(()=>{if(detail.current)detail.current.scrollTop=0;},[selected]);
+  useEffect(()=>{
+    if(!focus)return;
+    const close=(e:KeyboardEvent)=>{if(e.key==="Escape")setFocus(false);};
+    window.addEventListener("keydown",close);
+    return ()=>window.removeEventListener("keydown",close);
+  },[focus]);
   const current=selected?.node?rows.find(r=>r.id===selected.node):undefined;
   const edge=selected?.edge?edges.find(e=>e.id===selected.edge):undefined;
   const from=edge?rows.find(r=>String(r.id)===edge.source):undefined;
   const to=edge?rows.find(r=>String(r.id)===edge.target):undefined;
+  const selectedIndex=current?visible.findIndex(r=>r.id===current.id):-1;
+  const navigate=(index:number)=>{
+    const r=visible[index];if(!r)return;
+    setFollow(false);setSelected({node:r.id});
+    const p=positions.current.get(String(r.id))??{x:laneX(r),y:index*ROW_HEIGHT};
+    instance.current?.setCenter(p.x+115,p.y+CARD_HEIGHT/2,{zoom:0.85,duration:0});
+  };
   const exportMermaid=()=>{
     const clean=(s:string)=>s.replace(/["\[\]{}<>\n\r]/g," ");
     return ["flowchart TD",...rows.map(r=>`  n${r.id}["#${r.id} ${clean(title(r.kind))}"]`),
       ...rows.flatMap(r=>r.parents.map(p=>`  n${p.id} -->|${clean(p.relation)}| n${r.id}`))].join("\n");
   };
-  return <div className="execution-graph">
-    <div className="heading-line"><h3>Live event timeline</h3><Info topic={help} onOpen={onHelp}/></div>
-    <p className="muted">Follow information through the runtime. Select a card or arrow to inspect its input, output and attribution.</p>
+  return <div ref={root} className={"execution-graph"+(focus?" focus-mode":"")+(fullscreen?" fullscreen-mode":"")+(experimentsCollapsed?" experiments-collapsed":"")}
+    role={fullscreen?"dialog":undefined} aria-modal={fullscreen?true:undefined} aria-label={fullscreen?"Full-screen execution graph":undefined}
+    style={{"--inspector-size":inspectorSize+"%"} as React.CSSProperties}>
+    <div ref={workbench} className={"flow-workbench"+(inspectorCollapsed?" inspector-collapsed":"")}>
+    <div className="flow-main">
+    <div className="flow-heading"><div className="heading-line"><h3>Live event timeline</h3><Info topic={help} onOpen={onHelp}/></div>
+      <div className="flow-heading-actions">
+        {!focus&&!fullscreen&&<button className="outline-button" aria-expanded={!experimentsCollapsed} onClick={onToggleExperiments}>
+          {experimentsCollapsed?"Show experiments":"Hide experiments"}</button>}
+        <button className="outline-button" aria-expanded={!inspectorCollapsed} aria-controls="flow-inspector"
+          onClick={()=>setInspectorCollapsed(v=>!v)}>{inspectorCollapsed?"Show inspector":"Hide inspector"}</button>
+        {!fullscreen&&<button className="outline-button" aria-pressed={focus} onClick={()=>setFocus(v=>!v)}>{focus?"Exit focus mode":"Focus mode"}</button>}
+        <button ref={fullscreenButton} className="outline-button" aria-pressed={fullscreen}
+          onClick={fullscreen?exitFullscreen:enterFullscreen}>{fullscreen?"Exit full screen":"Full screen"}</button>
+      </div></div>
+    <p className="muted flow-description">Follow information through the runtime. Select a card or arrow to inspect its input, output and attribution.</p>
     <div className="flow-toolbar">
-      <label>Show <select value={category} onChange={e=>setCategory(e.target.value)}><option value="all">All event types</option>
-        {lanes.map(l=><option key={l} value={l}>{l}</option>)}</select></label>
       <input aria-label="Search graph events" placeholder="Search events or actors" value={search} onChange={e=>setSearch(e.target.value)}/>
       <label><input type="checkbox" checked={follow} onChange={e=>setFollow(e.target.checked)}/> Follow live</label>
       <label><input type="checkbox" checked={allLinks} onChange={e=>setAllLinks(e.target.checked)}/> All links</label>
-      <button className="outline-button" onClick={()=>instance.current?.fitView({padding:0.15,duration:0})}>Fit view</button>
-      <button className="outline-button" onClick={()=>{positions.current.clear();setNodes(visible.map((r,i)=>({id:String(r.id),type:"event",data:{row:r},position:{x:laneX(r),y:i*ROW_HEIGHT}})));}}>Reset positions</button>
+      {fullscreen&&<button className="outline-button" aria-expanded={fullscreenFilters}
+        onClick={()=>setFullscreenFilters(v=>!v)}>{fullscreenFilters?"Hide filters":"Filters"}</button>}
+      <button className="outline-button" onClick={()=>{setFollow(false);instance.current?.fitView({padding:0.15,duration:0});}}>Fit view</button>
+      <button className="outline-button" onClick={()=>{setFollow(false);positions.current.clear();setNodes(visible.map((r,i)=>({id:String(r.id),type:"event",data:{row:r},width:230,height:CARD_HEIGHT,position:{x:laneX(r),y:i*ROW_HEIGHT}})));}}>Reset positions</button>
       <button className="outline-button" disabled={!rows.length} onClick={()=>save("execution-flow.json",JSON.stringify(rows,null,2),"application/json")}>JSON</button>
       <button className="outline-button" disabled={!nodes.length} onClick={()=>save("execution-flow.svg",svg(nodes,edges),"image/svg+xml")}>SVG</button>
       <button className="outline-button" disabled={!rows.length} onClick={()=>save("execution-flow.mmd",exportMermaid(),"text/plain")}>Mermaid</button>
     </div>
-    <div className="flow-legend">{lanes.map(l=><span key={l}><i style={{background:colors[l]}}/>{l}</span>)}
-      <span>· Primary links shown by default. Dashed edges indicate order or hidden events.</span><span>{visible.length} / {rows.length} events</span></div>
+    {(!fullscreen||fullscreenFilters)&&<div className="flow-filter-bar">
+      <div className="flow-filter-heading"><strong>Event filters</strong>
+        <button onClick={()=>{setCategories([...lanes]);setExcluded([]);}}>Select all</button>
+        <button onClick={()=>setCategories([])}>Clear</button>
+        <button onClick={()=>{setCategories(["middleware","tools"]);setExcluded([]);}}>Middleware + tools</button>
+      </div>
+      <div className="flow-chips" aria-label="Event categories">
+        {lanes.map(l=><button key={l} className={"flow-chip "+(categories.includes(l)?"chosen":"")}
+          aria-pressed={categories.includes(l)} onClick={()=>toggleCategory(l)}>
+          <i style={{background:colors[l]}}/>{l} <small>{counts[l]??0}</small>
+        </button>)}
+      </div>
+      <details className="flow-kind-filter"><summary>Choose specific event types</summary>
+        <div className="flow-kind-groups">{lanes.filter(c=>categories.includes(c)).map(c=>
+          <fieldset key={c}><legend>{c}</legend><div className="flow-kind-actions">
+            <button onClick={()=>setGroupKinds(c,true)}>All</button><button onClick={()=>setGroupKinds(c,false)}>None</button></div>
+            {[...(kinds[c]??[])].map(k=><label key={k}><input type="checkbox"
+              checked={!excluded.includes(kindKey(c,k))} onChange={()=>toggleKind(c,k)}/>{k}</label>)}
+          </fieldset>)}</div>
+        {!categories.length&&<p className="muted">Select a category to choose its event types.</p>}
+      </details>
+      <div className="flow-filter-note">{visible.length} / {rows.length} events · Dashed links show order or hidden events</div>
+    </div>}
     {!rows.length&&<p className="muted">{run?"Waiting for runtime events.":"Run an agent to populate the live graph."}</p>}
-    <div className="graph graph-canvas flow-canvas"><ReactFlow nodes={nodes} edges={edges} nodeTypes={nodeTypes}
+    <div ref={canvas} className="graph graph-canvas flow-canvas"><ReactFlow nodes={nodes} edges={edges} nodeTypes={nodeTypes}
+      onlyRenderVisibleElements={nodes.length>150}
       onInit={i=>{instance.current=i;setInitialized(true);}} onNodesChange={onNodesChange} colorMode={theme}
-      onNodeClick={(_,n)=>setSelected({node:Number(n.id)})} onEdgeClick={(_,e)=>setSelected({edge:e.id})}
-      onMoveStart={e=>{if(e)setFollow(false);}} onNodeDragStart={()=>setFollow(false)} onNodeDragStop={(_,n)=>positions.current.set(n.id,n.position)}
-      onPaneClick={()=>setSelected(null)} deleteKeyCode={null} defaultViewport={{x:24,y:24,zoom:0.85}}>
+      onNodeClick={(_,n)=>{setFollow(false);setInspectorCollapsed(false);setSelected({node:Number(n.id)});}}
+      onEdgeClick={(_,e)=>{setFollow(false);setInspectorCollapsed(false);setSelected({edge:e.id});}}
+      onMoveStart={e=>{if(e)setFollow(false);}} onNodeDragStart={()=>setFollow(false)}
+      onNodeDrag={(_,n)=>positions.current.set(n.id,n.position)} onNodeDragStop={(_,n)=>positions.current.set(n.id,n.position)}
+      deleteKeyCode={null} defaultViewport={{x:24,y:24,zoom:0.85}}>
       <Background/><Controls showInteractive={false}/></ReactFlow></div>
-    <div className="payload flow-detail">
+    </div>
+    {fullscreen&&!inspectorCollapsed&&<div className="flow-splitter" role="separator" tabIndex={0}
+      aria-label="Resize graph inspector" aria-orientation={narrow?"horizontal":"vertical"}
+      aria-valuemin={25} aria-valuemax={60} aria-valuenow={Math.round(inspectorSize)}
+      onPointerDown={e=>{e.preventDefault();e.currentTarget.setPointerCapture(e.pointerId);}}
+      onPointerMove={e=>{
+        if(!e.currentTarget.hasPointerCapture(e.pointerId))return;
+        const rect=workbench.current?.getBoundingClientRect();if(!rect)return;
+        resizeInspector(narrow?(rect.bottom-e.clientY)/rect.height*100:(rect.right-e.clientX)/rect.width*100);
+      }}
+      onPointerUp={e=>{if(e.currentTarget.hasPointerCapture(e.pointerId))e.currentTarget.releasePointerCapture(e.pointerId);}}
+      onKeyDown={e=>{
+        if(["ArrowLeft","ArrowUp"].includes(e.key)) {e.preventDefault();resizeInspector(inspectorSize+2);}
+        if(["ArrowRight","ArrowDown"].includes(e.key)) {e.preventDefault();resizeInspector(inspectorSize-2);}
+        if(e.key==="Home"||e.key==="End") {e.preventDefault();resizeInspector(e.key==="Home"?25:60);}
+      }}/>}
+    <div id="flow-inspector" className="payload flow-detail" ref={detail} hidden={inspectorCollapsed}>
+      <div className="flow-detail-heading"><strong>Inspector</strong><div>
+        <button disabled={selectedIndex<=0} onClick={()=>navigate(selectedIndex-1)} aria-label="Previous visible event">‹</button>
+        <button disabled={selectedIndex<0||selectedIndex>=visible.length-1} onClick={()=>navigate(selectedIndex+1)} aria-label="Next visible event">›</button>
+        <button disabled={!selected} onClick={()=>setSelected(null)} aria-label="Clear selection">×</button>
+        <button onClick={()=>setInspectorCollapsed(true)} aria-label="Collapse inspector">−</button>
+      </div></div>
       {current?<><span className="eyebrow">EVENT #{current.id}</span><h3>{eventTitle(current)}</h3>
         <p><strong>{current.source}</strong> → <strong>{current.target}</strong></p><p>{current.trigger}</p>
         <p>Scope {current.scope} · Step {current.step??"unknown"} · {current.ms} ms</p>
@@ -217,6 +432,7 @@ export function ExecutionGraph({events,run,busy,theme,onHelp}:{events:EventRow[]
         <details open><summary>Source payload</summary><pre>{JSON.stringify(from?.payload,null,2)}</pre></details>
         <details><summary>Destination payload</summary><pre>{JSON.stringify(to?.payload,null,2)}</pre></details>
       </>:<p>Select an event or connection to inspect the information flow.</p>}
+    </div>
     </div>
   </div>;
 }

@@ -72,9 +72,11 @@ function App() {
   const [run,setRun] = useState("");
   const [result,setResult] = useState<RunResult|null>(null);
   const streamRef = useRef<EventSource|null>(null);
+  const flushTimer = useRef<ReturnType<typeof setTimeout>|null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout>|null>(null);
   useEffect(()=>()=>{
     streamRef.current?.close();
+    if(flushTimer.current) clearTimeout(flushTimer.current);
     if(timerRef.current) clearTimeout(timerRef.current);
   },[]);
   const [traceRun,setTraceRun] = useState("");
@@ -95,6 +97,12 @@ function App() {
   const [search,setSearch] = useState("");
   const [collapsed,setCollapsed] = useState<string[]>(groups.slice(1));
   const [mobileCatalog,setMobileCatalog] = useState(false);
+  const [sidebarCollapsed,setSidebarCollapsed] = useState(()=>{
+    try {return localStorage.getItem("deep-agents-sidebar-collapsed")==="true";} catch {return false;}
+  });
+  useEffect(()=>{
+    try {localStorage.setItem("deep-agents-sidebar-collapsed",String(sidebarCollapsed));} catch { /* Optional preference. */ }
+  },[sidebarCollapsed]);
   useEffect(()=>{api("/presets").then(setPresets).catch(e=>setNotice("Cannot reach backend: "+String(e)));},[]);
   useEffect(()=>{api("/agent-profiles").then((rows:AgentProfile[])=>{
     setProfiles(rows);
@@ -193,12 +201,35 @@ function App() {
   }
   function listen(id:string) {
     streamRef.current?.close();
+    if(flushTimer.current) clearTimeout(flushTimer.current);
+    flushTimer.current=null;
     if(timerRef.current) clearTimeout(timerRef.current);
     setResult(null);
     setRun(id); setEvents([]); setSelected(null); setBusy(true); setTab("Graph"); setGraphView("live");
     setTraceRun(trace.enabled?id:"");
     const stream = new EventSource("/api/runs/"+id+"/events");
     streamRef.current=stream;
+    const pending=new Map<number,EventRow>();
+    function flush() {
+      if(flushTimer.current) clearTimeout(flushTimer.current);
+      flushTimer.current=null;
+      if(!pending.size)return;
+      const batch=new Map(pending);pending.clear();
+      setEvents(old=>{
+        const additions=new Map(batch);
+        const updated=old.map(row=>{
+          const next=additions.get(row.seq);
+          if(next) {additions.delete(row.seq);return next;}
+          return row;
+        });
+        if(!additions.size)return updated;
+        const incoming=[...additions.values()].sort((a,b)=>a.seq-b.seq);
+        const merged=[...updated,...incoming];
+        return updated.length&&incoming[0].seq<updated[updated.length-1].seq
+          ?merged.sort((a,b)=>a.seq-b.seq):merged;
+      });
+      setSelected(old=>old?batch.get(old.seq)??old:old);
+    }
     async function recover(attempt=0) {
       try {
         const output:RunResult=await api("/runs/"+id+"/result");
@@ -217,21 +248,18 @@ function App() {
     stream.onmessage = ev=>{
       let row:EventRow;
       try {row=JSON.parse(ev.data);} catch {return;}
-      setEvents(old=>{
-        const index=old.findIndex(event=>event.seq===row.seq);
-        if(index>=0) return old.map((event,i)=>i===index?row:event);
-        return [...old,row].sort((a,b)=>a.seq-b.seq);
-      });
-      setSelected(old=>old?.seq===row.seq?row:old);
+      pending.set(row.seq,row);
+      if(!flushTimer.current)flushTimer.current=setTimeout(flush,60);
       if(row.type==="result") setResult(row.data as RunResult);
       if(row.type==="trace_warning") setNotice(String(row.message));
       if (row.type==="end") {
+        flush();
         stream.close(); setBusy(false);
         if(row.status==="interrupted") {setTab("Approvals");setView("Inspect");}
         finishNotice(row.status);
       }
     };
-    stream.onerror=()=>{stream.close();setNotice("Event stream disconnected. Retrieving the final output.");void recover();};
+    stream.onerror=()=>{flush();stream.close();setNotice("Event stream disconnected. Retrieving the final output.");void recover();};
   }
   async function start() {
     try {
@@ -285,7 +313,8 @@ function App() {
           <button className={graphView==="live"?"primary":"outline-button"} onClick={()=>setGraphView("live")}>Live execution</button>
           <button className={graphView==="compiled"?"primary":"outline-button"} onClick={()=>setGraphView("compiled")}>Compiled topology</button>
         </div>
-        {graphView==="live"?<ExecutionGraph events={events} run={run} busy={busy} theme={theme} onHelp={setHelp}/>:
+        {graphView==="live"?<ExecutionGraph events={events} run={run} busy={busy} theme={theme} onHelp={setHelp}
+          experimentsCollapsed={sidebarCollapsed} onToggleExperiments={()=>setSidebarCollapsed(v=>!v)}/>:
           <GraphExplorer graph={graph} theme={theme} onHelp={setHelp}/>}
       </>}
       {["Timeline","State","Middleware"].includes(tab)&&<>
@@ -325,12 +354,14 @@ function App() {
       <div className="brand"><span className="brand-mark"><Icon name="logo" size={25}/></span>
         <div><strong>Deep Agents</strong><span>Lab workspace</span></div></div>
       <div className="top-actions"><span className="local-status"><span className={"status-dot "+(Object.keys(presets).length?"online":"")}/>{Object.keys(presets).length?"Local workspace":"Connecting"}</span>
+        {view!=="Docs"&&<button className="outline-button workspace-toggle" aria-expanded={!sidebarCollapsed}
+          onClick={()=>setSidebarCollapsed(v=>!v)}>{sidebarCollapsed?"Show sidebar":"Hide sidebar"}</button>}
         <button className="outline-button theme-toggle" aria-label="Dark mode" aria-pressed={theme==="dark"}
           title={theme==="dark"?"Switch to light mode":"Switch to dark mode"} onClick={()=>setTheme(t=>t==="dark"?"light":"dark")}>
           <Icon name={theme==="dark"?"sun":"moon"} size={17}/><span>Dark mode</span></button>
         <button className="outline-button" onClick={()=>setView(view==="Docs"?"Configure":"Docs")}><Icon name="book" size={17}/> Documentation</button></div>
     </header>
-    {view==="Docs"?<Documentation onBack={()=>setView("Configure")}/>:<div className="workspace">
+    {view==="Docs"?<Documentation onBack={()=>setView("Configure")}/>:<div className={"workspace"+(sidebarCollapsed?" sidebar-collapsed":"")}>
       <aside className={"sidebar "+(mobileCatalog?"mobile-open":"")}>
         <button className="mobile-catalog-toggle" aria-expanded={mobileCatalog} onClick={()=>setMobileCatalog(v=>!v)}>
           <Icon name="grid" size={18}/><span>Experiments <small>{guide.title}</small></span><Icon name={mobileCatalog?"down":"chevron"} size={17}/>

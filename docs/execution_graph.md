@@ -21,10 +21,29 @@ ordering link does not prove a causal dependency, especially during parallel
 execution. The default shows one parent per event. Enable **All links** to
 display all recorded associations.
 
-Use the category and search filters to narrow the graph. Hidden events remain
-in the underlying recording. Drag cards to arrange them, pan or zoom the canvas,
-and use **Fit view** or **Reset positions** as needed. **Follow live** tracks
-the newest visible event. Manual navigation disables following.
+Select multiple category chips to narrow the graph. **Middleware + tools**
+selects both categories together. Open **Choose specific event types** to
+include or exclude individual events within each selected category, such as
+`tool_call` and `tool_result`. Search combines with these filters. **Select all**
+resets the category and event-type filters. **Clear** deselects all categories.
+Hidden events remain in the underlying recording.
+
+Drag cards to arrange them, pan or zoom the canvas, and use **Fit view** or
+**Reset positions** as needed. **Follow live** tracks the newest visible event.
+Selecting a card or connection pauses following so the inspector stays in place.
+The inspector appears beside the canvas when space permits. Its previous and
+next controls navigate visible events. **Focus mode** expands the workspace
+and hides the experiment sidebar. Press Escape to exit focus mode.
+Use **Hide inspector** to give the canvas more room and **Show inspector** to
+restore it. Selecting a card or connection also reopens the inspector.
+The workspace sidebar can be collapsed from the top bar or graph controls.
+Its preference is saved in the browser.
+
+Use **Full screen** to dedicate the viewport to the graph and node inspector.
+Select a node or connection to view its details in the right panel. Drag the
+divider to resize the panels, or focus it and use the arrow keys. On narrow
+screens the panels stack vertically. **Filters** opens the event controls
+without leaving full screen. Use **Exit full screen** or Escape to return.
 
 ## Captured boundaries
 
