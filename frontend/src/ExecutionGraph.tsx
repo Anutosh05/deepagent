@@ -248,8 +248,9 @@ export function ExecutionGraph({events,run,busy,theme,onHelp,experimentsCollapse
     const add=(id:number,target:number,relation:string,via:number)=>{
       const key=`${id}-${target}`;
       if(keys.has(key))return;
+      const stroke=relation==="observed order"||via?"var(--flow-order, #8993a5)":"var(--flow-link, #627ad1)";
       keys.add(key);output.push({id:key,source:String(id),target:String(target),
-        markerEnd:{type:MarkerType.ArrowClosed},style:{stroke:relation==="observed order"||via?"#8993a5":"#627ad1",
+        markerEnd:{type:MarkerType.ArrowClosed,color:theme==="dark" ? stroke : undefined},style:{stroke,
           strokeWidth:2,...(relation==="observed order"||via?{strokeDasharray:"5 5"}:{})},
         data:{relation,via,order:relation==="observed order"||via>0}});
     };
@@ -287,7 +288,7 @@ export function ExecutionGraph({events,run,busy,theme,onHelp,experimentsCollapse
     }
     return output;
   // Payload revisions do not change graph connections.
-  },[topologyKey,allLinks]);
+  },[topologyKey,allLinks,theme]);
   useEffect(()=>{
     setNodes(previous=>{
       const existing=new Map(previous.map(n=>[n.id,n]));

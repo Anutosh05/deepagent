@@ -1,10 +1,14 @@
 from typing import Literal
 from pydantic import BaseModel, Field, SecretStr, field_validator
 
+MODEL_FIELDS = {"mode", "model", "azure_endpoint", "azure_deployment", "azure_api_style",
+                "azure_auth", "azure_api_version", "azure_send_temperature", "temperature", "max_tokens"}
+
 class SessionConfig(BaseModel):
     # Secrets live only in process memory. Never serialize this model into traces.
     scenario: str = "basic"
     api_key: SecretStr | None = Field(default=None, exclude=True)
+    model_profile_id: str = ""
     model: str = "gemini-2.5-flash"
     mode: Literal["scripted", "gemini", "azure"] = "scripted"
     azure_endpoint: str = ""

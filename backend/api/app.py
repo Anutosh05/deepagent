@@ -18,11 +18,13 @@ from langgraph.store.memory import InMemoryStore
 from langgraph.types import Command
 from backend.config import SessionConfig, RunRequest, ResumeRequest, AgentProfileWrite
 from backend.agent_profiles import AgentProfileStore, ProfileNotFound, ProfileNameConflict
+from backend.model_profiles import ModelProfileStore
 from backend.run_history import RunHistory
 from backend.runtime import Lab
 from backend.debugging.inspectors import safe_json, source_map
 from backend.debugging.deep_trace import TraceArchive
 from backend.mcp.client import discover_tools
+from backend.server_config import trusted_host, same_origin
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -31,7 +33,9 @@ def create_app(profile_path=None):
     async def lifespan(app):
         (ROOT / "data").mkdir(exist_ok=True)
         app.state.profiles = AgentProfileStore(profile_path or ROOT / "data" / "agent_profiles.sqlite")
-        app.state.models = AgentProfileStore(Path(profile_path).with_name("model_profiles.sqlite") if profile_path else ROOT / "data" / "model_profiles.sqlite")
+        app.state.models = ModelProfileStore(Path(profile_path).with_name("model_profiles.sqlite") if profile_path else ROOT / "data" / "model_profiles.sqlite")
+        if not app.state.models.list():
+            app.state.models.save(AgentProfileWrite(name="Scripted local", description="Local test model", config=SessionConfig()))
         app.state.run_history = RunHistory(Path(profile_path).with_name("run_history.sqlite") if profile_path else ROOT / "data" / "run_history.sqlite")
         async with aiosqlite.connect(str(ROOT / "data" / "checkpoints.sqlite")) as db:
             saver = AsyncSqliteSaver(db)
@@ -52,15 +56,13 @@ def create_app(profile_path=None):
 
     @app.middleware("http")
     async def local_origin(request: Request, call_next):
-        # Reject browser requests from other origins to the loopback service.
+        # Restrict browser access to same-origin requests on trusted IP addresses.
         origin = request.headers.get("origin")
-        allowed = {"http://127.0.0.1:8000", "http://localhost:8000",
-                   "http://127.0.0.1:5173", "http://localhost:5173"}
-        if origin and origin not in allowed:
-            return JSONResponse(status_code=403, content={"detail": "Origin denied"})
-        host = request.headers.get("host", "").split(":")[0]
-        if host not in {"127.0.0.1", "localhost"}:
+        host = request.headers.get("host", "")
+        if not trusted_host(host):
             return JSONResponse(status_code=403, content={"detail": "Host denied"})
+        if origin and not same_origin(origin, host):
+            return JSONResponse(status_code=403, content={"detail": "Origin denied"})
         return await call_next(request)
 
     @app.get("/api/inventory")
@@ -98,7 +100,11 @@ def create_app(profile_path=None):
     @app.post("/api/sessions")
     async def configure(config: SessionConfig):
         try:
+            if config.model_profile_id:
+                config = app.state.models.resolve(config)
             return await app.state.lab.configure(config)
+        except ProfileNotFound as exc:
+            raise HTTPException(404, "Selected model profile no longer exists") from exc
         except ValueError as exc:
             # Provider validation messages here contain no submitted credentials.
             raise HTTPException(400, detail="Invalid model configuration. Check endpoint, deployment and API version.") from exc
@@ -112,6 +118,8 @@ def create_app(profile_path=None):
             raise HTTPException(404, "Agent profile not found") from exc
         except ProfileNameConflict as exc:
             raise HTTPException(409, "An agent profile with this name already exists") from exc
+        except (ValueError, OSError) as exc:
+            raise HTTPException(400, "Could not protect model credentials on this host") from exc
 
     @app.get("/api/agent-profiles")
     def list_profiles():
@@ -123,26 +131,23 @@ def create_app(profile_path=None):
 
     @app.post("/api/model-profiles", status_code=201)
     def create_model_profile(profile: AgentProfileWrite):
-        return profile_operation(app.state.models.save, clean_model_profile(profile))
+        return profile_operation(app.state.models.save, profile)
 
     @app.put("/api/model-profiles/{profile_id}")
     def update_model_profile(profile_id: str, profile: AgentProfileWrite):
-        return profile_operation(app.state.models.save, clean_model_profile(profile), profile_id)
-
-    def clean_model_profile(profile):
-        fields = {"mode", "model", "azure_endpoint", "azure_deployment", "azure_api_style",
-                  "azure_auth", "azure_api_version", "azure_send_temperature", "temperature", "max_tokens"}
-        return AgentProfileWrite(name=profile.name, description=profile.description,
-                                 config=SessionConfig(**profile.config.model_dump(include=fields)))
+        return profile_operation(app.state.models.save, profile, profile_id)
 
     @app.delete("/api/model-profiles/{profile_id}")
     def delete_model_profile(profile_id: str):
+        if any(p["config"].get("model_profile_id") == profile_id for p in app.state.profiles.list()):
+            raise HTTPException(409, "This model is used by a saved agent. Select another model first.")
         profile_operation(app.state.models.delete, profile_id)
         return {"ok": True}
 
     class ModelTest(BaseModel):
         config: SessionConfig
         prompt: str = Field(min_length=1, max_length=20000)
+        profile_id: str = ""
 
     @app.post("/api/model-profiles/test")
     async def test_model(request: ModelTest):
@@ -150,11 +155,18 @@ def create_app(profile_path=None):
         import time
         started = time.monotonic()
         try:
-            model = create_model(request.config)
+            config = request.config
+            if request.profile_id and not config.api_key:
+                saved = app.state.models.resolve(SessionConfig(model_profile_id=request.profile_id))
+                if (config.mode != saved.mode or config.azure_auth != saved.azure_auth or
+                        config.azure_endpoint != saved.azure_endpoint):
+                    raise ValueError("Enter a key for the changed provider or endpoint")
+                config = config.model_copy(update={"api_key": saved.api_key})
+            model = create_model(config)
             response = await asyncio.wait_for(model.ainvoke(request.prompt), timeout=60)
             from backend.debugging.deep_trace import Snapshot
             from backend.config import TraceOptions
-            key = request.config.api_key.get_secret_value() if request.config.api_key else ""
+            key = config.api_key.get_secret_value() if config.api_key else ""
             return Snapshot(TraceOptions(), [key]).redact_json(
                 {"content": safe_json(response.content), "usage": safe_json(getattr(response, "usage_metadata", None)),
                  "duration_ms": round((time.monotonic() - started) * 1000)})

@@ -399,3 +399,10 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; line-heig
   .execution-graph.fullscreen-mode .flow-splitter:hover,
   .execution-graph.fullscreen-mode .flow-splitter:focus-visible { background:var(--accent); }
 }
+/* Dedicated model management window. */
+.model-window { width:min(850px,100%); margin:0 auto; padding:24px; display:grid; gap:16px; }
+.model-window > .heading-line { justify-content:space-between; }
+.model-window .panel { display:grid; gap:14px; }
+.model-window .field-grid label { display:grid; gap:6px; font-size:13px; font-weight:600; min-width:0; }
+.model-window .field-grid label:has(input[type="checkbox"]) { display:flex; align-items:center; }
+@media (max-width:600px) { .model-window { padding:12px; } }

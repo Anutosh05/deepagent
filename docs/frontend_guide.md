@@ -12,11 +12,11 @@ The interface uses static styling without animations or transitions.
 The experiment catalog is grouped by learning topic. Search matches titles and
 descriptions. Expand a group and select an experiment to load its preset.
 Selecting a preset resets the experiment settings while retaining the selected
-provider configuration. Build the agent again after selecting a preset.
+saved model selection. Build the agent again after selecting a preset.
 
 The workspace has three views.
 
-1. **Configure** selects the provider, model settings, capabilities, tools and
+1. **Configure** selects a saved model, capabilities, tools and
    middleware. **Build agent** creates a backend session and compiles the graph.
 2. **Run** accepts a thread ID and a message. The build action opens this view
    after a successful build. **Run agent** opens the inspector and starts a run.
@@ -26,7 +26,7 @@ The workspace has three views.
 ## Saved agent profiles
 
 In Configure, enter an agent name and description, then select **Save profile**.
-The profile includes the system prompt, model settings, tools, middleware and
+The profile includes the system prompt, model reference, tools, middleware and
 capabilities. Building an agent with a name also saves its profile. Select a
 profile to load it, edit it and select **Update profile** to save changes.
 Loading a profile requires building a new runtime session.
@@ -36,8 +36,8 @@ ignored by Git, so profiles survive ordinary pulls and backend restarts in the
 same workspace. Git does not sync this database to another machine. Use
 **Export JSON** and **Import JSON** to move a saved profile or keep a backup.
 Exports contain the saved version, including the system prompt. Review it before
-sharing. Provider API keys are excluded from storage and exports and must be
-entered again when loading a profile that needs one.
+sharing. Agent exports contain a model ID. After importing on another host,
+select the corresponding model from that host's library.
 
 The local API provides `GET` and `POST /api/agent-profiles` and `GET`, `PUT`
 and `DELETE /api/agent-profiles/{id}`. Profile names must be unique.
@@ -60,16 +60,12 @@ until it is reloaded.
 | Gemini | API key and model ID | Calls the configured Google model during a run. |
 | Azure OpenAI | Resource endpoint, deployment, authentication and API format | Calls the configured Azure deployment during a run. |
 
-For Azure, enter the HTTPS resource root without an API path. The backend
-validates the Azure host. Choose an API key or Microsoft Entra ID. Entra uses
-the credential chain available to the backend process. The dated API requires
-an API version. Enable sending temperature only when the deployment supports
-it. See [Azure setup](azure_openai.md) for deployment details.
-
-Live provider requests can incur charges. Credentials remain in browser state
-and the backend session's process memory. Clear session removes the current
-backend session and clears the input. Restarting the backend also clears
-sessions. Previously saved checkpoint data remains on disk.
+Open **Add model** in the top bar to create, edit and test models in a
+separate window. Save each model under a unique name and select that name in
+Configure. See [Model library](model_library.md) for credential storage and
+testing details. Azure requires an HTTPS resource root, deployment name and
+API key or Microsoft Entra ID. Entra uses the credentials available to the
+backend process. Provider requests can incur charges.
 
 ## Advanced settings
 
@@ -185,8 +181,8 @@ retains a bounded event buffer per run.
 | GET /api/sources | Find installed source locations. |
 | GET /api/inventory | Inspect SDK versions and middleware. |
 
-The backend validates local browser origins and hosts. Keep the service bound
-to loopback. This lab has no multi-user authentication.
+The backend accepts private-network hosts and validates browser origins.
+The service has no multi-user authentication. Restrict access to a trusted LAN.
 
 ## Development and deployment
 
@@ -242,7 +238,7 @@ npm ci
 npm run dev
 ~~~
 
-Open http://127.0.0.1:5173. Vite proxies /api to port 8000. For the backend-served
+Open http://127.0.0.1:5173. Vite proxies /api to port 7986. For the backend-served
 version, run the deployment script from the project root.
 
 ~~~powershell
@@ -250,13 +246,13 @@ powershell -ExecutionPolicy Bypass -File scripts\deploy_frontend.ps1
 ~~~
 
 The script builds the frontend and replaces backend/static with the build.
-Open http://127.0.0.1:8000 and refresh. If the backend started before the static
+Open http://127.0.0.1:7986 and refresh. If the backend started before the static
 directory existed, restart it. Run the backend using
 `.venv\Scripts\python.exe run_backend.py`.
 
 ## Troubleshooting
 
-* **Connecting stays visible** — Check the backend process and port 8000.
+* **Connecting stays visible** — Check the backend process and port 7986.
   In development, confirm the Vite proxy points to the backend.
 * **Build fails** — Check provider settings and the backend console. Azure
   needs a supported resource root, deployment and authentication.

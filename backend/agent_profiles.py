@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
-from backend.config import AgentProfileWrite, SessionConfig
+from backend.config import AgentProfileWrite, SessionConfig, MODEL_FIELDS
 
 
 class ProfileNotFound(Exception):
@@ -52,7 +52,8 @@ class AgentProfileStore:
 
     def save(self, profile: AgentProfileWrite, profile_id=None):
         now = datetime.now(timezone.utc).isoformat()
-        config = json.dumps(profile.config.model_dump(mode="json", exclude={"api_key"}), ensure_ascii=False)
+        excluded = {"api_key"} | (MODEL_FIELDS if profile.config.model_profile_id else set())
+        config = json.dumps(profile.config.model_dump(mode="json", exclude=excluded), ensure_ascii=False)
         with closing(self.connect()) as db, db:
             try:
                 if profile_id is None:

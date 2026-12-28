@@ -3,6 +3,10 @@ import type { HelpTopic } from "./ui";
 
 const topic=(title:string,summary:string,detail:string,example?:string):HelpTopic=>({title,summary,details:[detail],example});
 export const topics:Record<string,HelpTopic> = {
+  model_profile:topic("Saved model","A reusable model configuration on the hosting machine.","Select a saved model by name. Rebuild the agent after changing or updating the model."),
+  model_name:topic("Model name","A unique display name for this model profile.","This name appears in the agent's saved model selector."),
+  model_description:topic("Description","A short description of the model profile.","Use this to record the intended purpose or deployment environment."),
+  provider:topic("Provider","Choose the model provider for this profile.","Scripted runs locally. Gemini and Azure send requests to their configured providers."),
   workspace:topic("Experiment workspace","A local environment for studying Deep Agents execution.","Choose a preset, build an agent with its configuration, send a message, and inspect the resulting events. Changes to configuration require a new build."),
   configure:topic("Configure","Choose the model and capabilities used to build the agent.","A build creates a backend session and compiles the graph. It does not run the agent. Changing settings marks the current build as out of date."),
   run:topic("Run","Send a message to the built agent within a thread.","The backend streams execution events to the dashboard. A thread ID identifies checkpoint history and can be reused to continue a conversation."),
@@ -14,7 +18,7 @@ export const topics:Record<string,HelpTopic> = {
   azure_endpoint:topic("Azure resource endpoint","The HTTPS root of your Azure AI resource.","Enter the resource host only. The backend validates supported Azure host suffixes and adds the API path.","https://my-resource.openai.azure.com"),
   azure_deployment:topic("Deployment name","The name of the deployed model in your Azure resource.","Deployment names can differ from underlying model names. Use the name configured in Azure."),
   azure_auth:topic("Authentication","Choose an API key or the backend's Microsoft Entra credential chain.","Entra uses DefaultAzureCredential on the backend machine. The identity needs access to the Azure resource."),
-  api_key:topic("API key","A provider credential used by the local backend.","The key is sent to the local backend when building. It is kept in the session's process memory. Clear the session when finished and avoid sharing screenshots containing credentials."),
+  api_key:topic("API key","A provider credential used by the hosting backend.","The key is protected on the host when the model is saved and is never returned to the browser. Enter a replacement to change it. Avoid sharing screenshots containing credentials."),
   azure_api_style:topic("API format","Choose the Azure v1 interface or a dated Azure API.","The v1 option uses the OpenAI-compatible endpoint. The dated option requires an explicit API version supported by the deployment."),
   azure_api_version:topic("API version","The version string used for the dated Azure API.","Use a version supported by your resource and model.","2024-10-21"),
   azure_send_temperature:topic("Send temperature","Include a custom temperature in Azure model requests.","Some deployments reject custom temperature values. Leave this off unless your deployment supports it."),

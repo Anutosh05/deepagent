@@ -12,7 +12,7 @@ export function Documentation({onBack}:{onBack:()=>void}) {
   const [active,setActive]=useState("workspace");
   const sections:Record<string,Record<string,HelpTopic>>={
     "Getting started":Object.fromEntries(Object.entries(topics).filter(([k])=>["workspace","configure","run","inspect","build","clear","thread","message","tracing"].includes(k))),
-    "Model providers":Object.fromEntries(Object.entries(topics).filter(([k])=>["scripted","gemini","azure","azure_endpoint","azure_deployment","azure_auth","api_key","azure_api_style","azure_api_version","azure_send_temperature","model"].includes(k))),
+    "Model providers":Object.fromEntries(Object.entries(topics).filter(([k])=>["model_profile","model_name","model_description","provider","scripted","gemini","azure","azure_endpoint","azure_deployment","azure_auth","api_key","azure_api_style","azure_api_version","azure_send_temperature","model"].includes(k))),
     "Configuration":Object.fromEntries(Object.entries(topics).filter(([k])=>["temperature","max_tokens","recursion_limit","backend","system_prompt","structured","subagents","compiled","approvals","memory","skills","local","mcp","observe","retry","filter","summarize"].includes(k))),
     "Inspection views":Object.fromEntries(Object.entries(topics).filter(([k])=>["Timeline","Deep trace","Graph","State","Middleware","MCP","Checkpoints","Approvals","Sources","Inventory"].includes(k))),
     ...Object.fromEntries(groups.map(group=>[group,Object.fromEntries(Object.entries(guides).filter(([,g])=>g.group===group).map(([id])=>["experiment:"+id,experimentTopic(id)]))]))

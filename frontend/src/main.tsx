@@ -1,18 +1,19 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "@xyflow/react/dist/style.css";
-import { GraphExplorer } from "./GraphExplorer";
-import { ExecutionGraph } from "./ExecutionGraph";
+const GraphExplorer = React.lazy(()=>import("./GraphExplorer").then(m=>({default:m.GraphExplorer})));
+const ExecutionGraph = React.lazy(()=>import("./ExecutionGraph").then(m=>({default:m.ExecutionGraph})));
 import { ContextView, type EventContext } from "./TraceContext";
 import "./style.css";
 import "./dark.css";
+import "./studio.css";
 import { type Graph, type EventRow, type Config, initial, guides, groups, controls, middlewareInfo, tabs, tabHelp } from "./catalog";
 import { Icon, Info, InfoDialog, Field, type HelpTopic } from "./ui";
 import { fieldHelp, getTopic } from "./help";
 import { Documentation, experimentTopic } from "./Documentation";
 import { TraceSettings, TraceInspector, defaultTrace, type TraceOptions } from "./TraceInspector";
 import { AgentProfiles, type AgentProfile } from "./AgentProfiles";
-import { ModelLibrary } from "./ModelLibrary";
+import { ModelLibrary, type ModelProfile } from "./ModelLibrary";
 
 async function api(path:string, body?:unknown, method="POST") {
   const r = await fetch("/api"+path,{method:body===undefined?"GET":method,
@@ -92,6 +93,8 @@ function App() {
     return ()=>window.removeEventListener("storage",sync);
   },[]);
   const [config,setConfig] = useState(initial);
+  const [models,setModels] = useState<ModelProfile[]>([]);
+  const modelVersion = useRef("");
   const [profiles,setProfiles] = useState<AgentProfile[]>([]);
   const [profileId,setProfileId] = useState("");
   const [profileName,setProfileName] = useState("");
@@ -127,7 +130,7 @@ function App() {
   const [mcpArgs,setMcpArgs] = useState('{"order_id":"ORD-100"}');
   const [filter,setFilter] = useState("");
   const [dirty,setDirty] = useState(true);
-  const [view,setView] = useState<"Configure"|"Models"|"Run"|"History"|"Inspect"|"Docs">("Configure");
+  const [view,setView] = useState<"Configure"|"Run"|"History"|"Inspect"|"Docs">("Configure");
   const [help,setHelp] = useState<HelpTopic|null>(null);
   const [search,setSearch] = useState("");
   const [collapsed,setCollapsed] = useState<string[]>(groups.slice(1));
@@ -139,6 +142,18 @@ function App() {
     try {localStorage.setItem("deep-agents-sidebar-collapsed",String(sidebarCollapsed));} catch { /* Optional preference. */ }
   },[sidebarCollapsed]);
   useEffect(()=>{api("/presets").then(setPresets).catch(e=>setNotice("Cannot reach backend: "+String(e)));},[]);
+  useEffect(()=>{
+    const refresh=()=>{void api("/model-profiles").then((rows:ModelProfile[])=>{
+      const version=JSON.stringify(rows);
+      if(modelVersion.current && modelVersion.current!==version) setDirty(true);
+      modelVersion.current=version;
+      setModels(rows);
+      setConfig(c=>!c.model_profile_id&&c.mode==="scripted"&&rows.some(p=>p.config.mode==="scripted")
+        ?{...c,model_profile_id:rows.find(p=>p.config.mode==="scripted")!.id}:c);
+    }).catch(e=>setNotice("Cannot load models: "+String(e)));};
+    refresh(); window.addEventListener("focus",refresh); window.addEventListener("storage",refresh);
+    return ()=>{window.removeEventListener("focus",refresh);window.removeEventListener("storage",refresh);};
+  },[]);
   useEffect(()=>{api("/agent-profiles").then((rows:AgentProfile[])=>{
     setProfiles(rows);
     try {
@@ -147,7 +162,9 @@ function App() {
       if(profile) loadProfile(profile);
     } catch { /* Browser storage may be unavailable. */ }
   }).catch(e=>setNotice("Cannot load saved profiles. Restart the backend to enable profile storage. "+String(e)));},[]);
-  const safeConfig=()=>Object.fromEntries(Object.entries(config).filter(([key])=>key!=="api_key"));
+  const safeConfig=()=>Object.fromEntries(Object.entries(config).filter(([key])=>key!=="api_key"&&
+    (!config.model_profile_id||!["mode","model","azure_endpoint","azure_deployment","azure_api_style","azure_auth",
+      "azure_api_version","azure_send_temperature","temperature","max_tokens"].includes(key))));
   function rememberProfile(id:string) {
     try {if(id)localStorage.setItem("deep-agents-profile",id);else localStorage.removeItem("deep-agents-profile");} catch { /* Optional preference. */ }
   }
@@ -158,7 +175,7 @@ function App() {
     setConfig({...initial,...p.config,api_key:""});setDirty(true);setGraph(null);
     setEvents([]);setSelected(null);setRun("");setTraceRun("");setResult(null);
     setPrompt((guides[p.config.scenario??"basic"]??guides.basic).prompt);
-    setView("Configure");setNotice("Profile loaded. Enter a provider key if needed, then build the agent.");
+    setView("Configure");setNotice("Profile loaded. Check the saved model and build the agent.");
   }
   async function persistProfile() {
     const payload={name:profileName.trim(),description:profileDescription,config:safeConfig()};
@@ -204,7 +221,7 @@ function App() {
   function choose(name:string) {
     if (!presets[name]) return;
     newProfile();
-    setConfig(c=>({...initial,...presets[name],api_key:c.api_key,mode:c.mode,model:c.model,
+    setConfig(c=>({...initial,...presets[name],model_profile_id:c.model_profile_id,api_key:c.api_key,mode:c.mode,model:c.model,
       azure_endpoint:c.azure_endpoint,azure_deployment:c.azure_deployment,azure_api_style:c.azure_api_style,azure_auth:c.azure_auth,
       azure_api_version:c.azure_api_version,azure_send_temperature:c.azure_send_temperature}));
     setPrompt((guides[name]??guides.basic).prompt);
@@ -325,7 +342,7 @@ function App() {
       if (sid) await fetch("/api/sessions/"+sid,{method:"DELETE"});
       setSid(""); change("api_key",""); setGraph(null); setEvents([]); setSelected(null);
       setRun(""); setTraceRun(""); setResult(null);
-      setNotice("Session and credentials cleared.");
+      setNotice("Session cleared. Saved models are unchanged.");
     } catch(e) {setNotice(String(e));}
   }
   const info=(key:string)=><Info topic={getTopic(key)} onOpen={setHelp}/>;
@@ -335,9 +352,10 @@ function App() {
     <div className="section-head"><span className="section-icon"><Icon name={icon}/></span>
       <div><div className="heading-line"><h2>{title}</h2>{info(key)}</div><p>{description}</p></div></div>;
   const toggle=(key:string,title:string,description:string,checked:boolean,update:(v:boolean)=>void)=>
-    <div className="toggle-row" key={key}><label><input type="checkbox" checked={checked} onChange={e=>update(e.target.checked)}/>
+    <div className="toggle-row" key={key}><label title={description}><input type="checkbox" checked={checked} onChange={e=>update(e.target.checked)}/>
       <span><strong>{title}</strong><small>{description}</small></span></label>{info(key)}</div>;
-  const selectMode=(mode:Config["mode"])=>{setConfig(c=>({...c,mode,api_key:c.mode===mode?c.api_key:""}));setDirty(true);};
+  const openModels=()=>{const win=window.open("/?models=1","deep-agents-models","popup,width=850,height=850");
+    if(!win)window.location.assign("/?models=1");else win.focus();};
   const ready=Boolean(sid&&!dirty);
 
   function renderInspector() {
@@ -357,9 +375,9 @@ function App() {
           <button className={graphView==="live"?"primary":"outline-button"} onClick={()=>setGraphView("live")}>Live execution</button>
           <button className={graphView==="compiled"?"primary":"outline-button"} onClick={()=>setGraphView("compiled")}>Compiled topology</button>
         </div>
-        {graphView==="live"?<ExecutionGraph events={events} run={run} busy={busy} theme={theme} onHelp={setHelp}
+        <React.Suspense fallback={<p role="status">Loading graph…</p>}>{graphView==="live"?<ExecutionGraph events={events} run={run} busy={busy} theme={theme} onHelp={setHelp}
           experimentsCollapsed={sidebarCollapsed} onToggleExperiments={()=>setSidebarCollapsed(v=>!v)}/>:
-          <GraphExplorer graph={graph} theme={theme} onHelp={setHelp}/>}
+          <GraphExplorer graph={graph} theme={theme} onHelp={setHelp}/>}</React.Suspense>
       </>}
       {["Timeline","State","Middleware"].includes(tab)&&<>
         {field("Filter events","Timeline",<input placeholder="Filter by event type" value={filter} onChange={e=>setFilter(e.target.value)}/>)}
@@ -397,20 +415,20 @@ function App() {
     <header className="topbar">
       <div className="brand"><span className="brand-mark"><Icon name="logo" size={25}/></span>
         <div><strong>Deep Agents</strong><span>Lab workspace</span></div></div>
-      <div className="top-actions"><span className="local-status"><span className={"status-dot "+(Object.keys(presets).length?"online":"")}/>{Object.keys(presets).length?"Local workspace":"Connecting"}</span>
+      <div className="top-actions"><button className="primary" onClick={openModels}><Icon name="cpu" size={17}/> Add model</button><span className="local-status"><span className={"status-dot "+(Object.keys(presets).length?"online":"")}/>{Object.keys(presets).length?"Local workspace":"Connecting"}</span>
         {view!=="Docs"&&<button className="outline-button workspace-toggle" aria-expanded={!sidebarCollapsed}
           onClick={()=>setSidebarCollapsed(v=>!v)}>{sidebarCollapsed?"Show sidebar":"Hide sidebar"}</button>}
         <button className="outline-button theme-toggle" aria-label="Dark mode" aria-pressed={theme==="dark"}
           title={theme==="dark"?"Switch to light mode":"Switch to dark mode"} onClick={()=>setTheme(t=>t==="dark"?"light":"dark")}>
           <Icon name={theme==="dark"?"sun":"moon"} size={17}/><span>Dark mode</span></button>
-        <button className="outline-button" onClick={()=>setView(view==="Docs"?"Configure":"Docs")}><Icon name="book" size={17}/> Documentation</button></div>
+        <button aria-label="Documentation" className="outline-button docs-button" onClick={()=>setView(view==="Docs"?"Configure":"Docs")}><Icon name="book" size={17}/><span>Documentation</span></button></div>
     </header>
     {view==="Docs"?<Documentation onBack={()=>setView("Configure")}/>:<div className={"workspace"+(sidebarCollapsed?" sidebar-collapsed":"")}>
       <aside className={"sidebar "+(mobileCatalog?"mobile-open":"")}>
         <button className="mobile-catalog-toggle" aria-expanded={mobileCatalog} onClick={()=>setMobileCatalog(v=>!v)}>
           <Icon name="grid" size={18}/><span>Experiments <small>{guide.title}</small></span><Icon name={mobileCatalog?"down":"chevron"} size={17}/>
         </button>
-        <div className="sidebar-heading"><span className="eyebrow">WORKSPACE</span><div className="heading-line"><h2>Experiments</h2>{info("workspace")}</div></div>
+        <div className="sidebar-heading"><div className="heading-line"><h2>Experiments</h2>{info("workspace")}</div></div>
         <div className="search-box"><Icon name="search" size={17}/><input aria-label="Search experiments" placeholder="Search experiments" value={search} onChange={e=>setSearch(e.target.value)}/></div>
         <div className="catalog-list">{groups.map(group=>{
           const entries=Object.entries(guides).filter(([,g])=>g.group===group&&(g.title+" "+g.about).toLowerCase().includes(search.toLowerCase()));
@@ -429,75 +447,50 @@ function App() {
       </aside>
       <main className="main-area">
         <div className="breadcrumb"><Icon name="grid" size={15}/><span>Workspace</span><Icon name="chevron" size={14}/><span>{guide.group}</span></div>
-        <div className="page-heading"><div><div className="eyebrow">EXPERIMENT STUDIO</div>
+        <div className="page-heading"><div>
           <div className="heading-line"><h1>{guide.title}</h1><Info topic={experimentTopic(config.scenario)} onOpen={setHelp}/></div>
           <p className="lead">{guide.about}</p></div>
           <span className={"state-pill "+(busy?"running":ready?"ready":"")}><span className="status-dot"/>{busy?"Running":ready?"Agent ready":"Setup needed"}</span>
         </div>
-        <nav className="stage-nav" aria-label="Workspace views">{(["Configure","Models","Run","History","Inspect"] as const).map((v,i)=>
+        <nav className="stage-nav" aria-label="Workspace views">{(["Configure","Run","History","Inspect"] as const).map((v,i)=>
           <button key={v} aria-current={view===v?"page":undefined} className={view===v?"selected":""} onClick={()=>setView(v)}>
-            <Icon name={["sliders","cpu","play","file","activity"][i]} size={18}/>{v}</button>)}</nav>
+            <Icon name={["sliders","play","file","activity"][i]} size={18}/>{v}</button>)}</nav>
         {notice&&<div className="notice" role="status"><Icon name="info" size={18}/><span>{notice}</span>
           <button className="icon-button" aria-label="Dismiss status" onClick={()=>setNotice("")}><Icon name="close" size={16}/></button></div>}
-        {view==="Configure"&&<div className="view-content">
+        {view==="Configure"&&<div className="agent-editor">
+          <div className="agent-basics">
           <AgentProfiles profiles={profiles} id={profileId} name={profileName} description={profileDescription}
             disabled={busy||saving||profileBusy} onName={setProfileName} onDescription={setProfileDescription}
             onLoad={loadProfile} onNew={newProfile} onSave={()=>void saveProfile()} onDelete={()=>void deleteProfile()}
             onExport={exportProfile} onImport={file=>void importProfile(file)} onHelp={setHelp}/>
-          <section className="panel">
-            {sectionHead("cpu","Model configuration","Select the model that will power this experiment.","configure")}
-            <div className="provider-grid">{([
-              ["scripted","terminal","Scripted","Local · No API key"],
-              ["gemini","bolt","Gemini","Google AI API"],
-              ["azure","cloud","Azure OpenAI","Azure deployment"]
-            ] as const).map(([mode,icon,title,sub])=><div key={mode} className={"provider "+(config.mode===mode?"selected":"")}>
-              <button className="provider-select" disabled={busy} aria-pressed={config.mode===mode} onClick={()=>selectMode(mode)}>
-                <span className="provider-icon"><Icon name={icon} size={21}/></span><span className="radio-mark"/>
-                <strong>{title}</strong><small>{sub}</small>
-              </button><Info topic={fieldHelp(mode)} onOpen={setHelp}/>
-            </div>)}</div>
-            <div className="callout"><Icon name="info" size={18}/><div><strong>{config.mode==="scripted"?"Local scripted model":"Live provider"}</strong>
-              <p>{config.mode==="scripted"?"Replays the preset’s tool sequence. No external model calls are made.":"Requests are sent to your configured provider and may incur charges."}</p></div></div>
-            {config.mode==="azure"&&<div className="field-grid provider-fields">
-              {field("Resource endpoint","azure_endpoint",<input placeholder="https://my-resource.openai.azure.com" value={config.azure_endpoint} onChange={e=>change("azure_endpoint",e.target.value)}/>)}
-              {field("Deployment name","azure_deployment",<input value={config.azure_deployment} onChange={e=>change("azure_deployment",e.target.value)}/>)}
-              {field("Authentication","azure_auth",<select value={config.azure_auth} onChange={e=>{setConfig(c=>({...c,azure_auth:e.target.value as Config["azure_auth"],api_key:""}));setDirty(true);}}><option value="key">API key</option><option value="entra">Microsoft Entra ID</option></select>)}
-              {config.azure_auth==="key"&&field("Azure API key","api_key",<input type="password" autoComplete="off" value={config.api_key} onChange={e=>change("api_key",e.target.value)}/>)}
-              {field("API format","azure_api_style",<select value={config.azure_api_style} onChange={e=>change("azure_api_style",e.target.value as Config["azure_api_style"])}><option value="v1">Azure v1</option><option value="dated">Dated API</option></select>)}
-              {config.azure_api_style==="dated"&&field("API version","azure_api_version",<input placeholder="2024-10-21" value={config.azure_api_version} onChange={e=>change("azure_api_version",e.target.value)}/>)}
-              {toggle("azure_send_temperature","Send temperature","Enable only if the deployment supports it.",config.azure_send_temperature,v=>change("azure_send_temperature",v))}
-            </div>}
-            {config.mode==="gemini"&&<div className="field-grid provider-fields">
-              {field("Gemini API key","api_key",<input type="password" autoComplete="off" value={config.api_key} onChange={e=>change("api_key",e.target.value)}/>)}
-              {field("Model ID","model",<input value={config.model} onChange={e=>change("model",e.target.value)}/>)}
-            </div>}
-          </section>
-          <section className="panel advanced-panel">
-            <div className="advanced-info"><Info topic={{title:"Advanced settings",summary:"Customize model limits, storage, capabilities, tools and middleware.",details:["Changes take effect after building the agent again. Use the preset defaults for a first experiment."]}} onOpen={setHelp}/></div>
-            <details><summary><span className="section-icon neutral"><Icon name="sliders"/></span><span className="summary-text"><strong>Advanced settings</strong><small>Model limits, capabilities, tools and middleware</small></span><Icon name="down" size={18}/></summary>
-              <div className="advanced-body">
-                <div className="field-grid">
-                  {field("Temperature","temperature",<input type="number" min="0" max="2" step=".1" value={config.temperature} onChange={e=>change("temperature",Number(e.target.value))}/>)}
-                  {field("Max output tokens","max_tokens",<input type="number" min="128" max="32768" value={config.max_tokens} onChange={e=>change("max_tokens",Number(e.target.value))}/>)}
-                  {field("Graph recursion limit","recursion_limit",<input type="number" min="5" max="200" value={config.recursion_limit} onChange={e=>change("recursion_limit",Number(e.target.value))}/>)}
-                  {field("Storage backend","backend",<select value={config.backend} onChange={e=>change("backend",e.target.value as Config["backend"])}><option value="state">Thread state</option><option value="store">State + shared store</option></select>)}
-                </div>
-                {field("System prompt","system_prompt",<textarea value={config.system_prompt} onChange={e=>change("system_prompt",e.target.value)}/>)}
-                <h3>Agent capabilities</h3>
-                {controls.map(([key,title,desc])=>toggle(key,title,desc,config[key],v=>change(key,v)))}
-                <h3>Tool sources</h3>
-                {(["local","mcp"] as const).map(k=>toggle(k,k==="local"?"Python tools":"MCP tools",k==="local"?"Functions inside the backend.":"Tools on the server at port 8001.",config.tools.includes(k),v=>change("tools",v?[...config.tools,k]:config.tools.filter(x=>x!==k))))}
-                <h3>Middleware</h3>
-                {Object.entries(middlewareInfo).map(([k,d])=>toggle(k,k[0].toUpperCase()+k.slice(1),d,config.middleware.includes(k),v=>change("middleware",v?[...config.middleware,k]:config.middleware.filter(x=>x!==k))))}
+            {field("Saved model","model_profile",<select value={config.model_profile_id} disabled={busy}
+              onChange={e=>change("model_profile_id",e.target.value)}>
+              <option value="">Select a model</option>{models.map(m=><option key={m.id} value={m.id}>{m.name}</option>)}
+            </select>)}
+            {!models.some(m=>m.id===config.model_profile_id)&&<p className="muted">Select an existing model to build the agent.</p>}
+            {field("System prompt","system_prompt",<textarea rows={5} value={config.system_prompt} onChange={e=>change("system_prompt",e.target.value)}/>)}
+            <details className="runtime-options">
+              <summary>Runtime settings <Icon name="down" size={16}/></summary>
+              <div className="field-grid">
+                {field("Graph recursion limit","recursion_limit",<input type="number" min="5" max="200" value={config.recursion_limit} onChange={e=>change("recursion_limit",Number(e.target.value))}/>)}
+                {field("Storage backend","backend",<select value={config.backend} onChange={e=>change("backend",e.target.value as Config["backend"])}>
+                  <option value="state">Thread state</option><option value="store">State + shared store</option></select>)}
               </div>
             </details>
+          </div>
+          <section className="agent-features" aria-label="Agent features">
+                <h3><Icon name="layers" size={17}/>Capabilities</h3>
+                {controls.map(([key,title,desc])=>toggle(key,title,desc,config[key],v=>change(key,v)))}
+                <h3><Icon name="terminal" size={17}/>Tool sources</h3>
+                {(["local","mcp"] as const).map(k=>toggle(k,k==="local"?"Python tools":"MCP tools",k==="local"?"Functions inside the backend.":"Tools on the server at port 8001.",config.tools.includes(k),v=>change("tools",v?[...config.tools,k]:config.tools.filter(x=>x!==k))))}
+                <h3><Icon name="sliders" size={17}/>Middleware</h3>
+                {Object.entries(middlewareInfo).map(([k,d])=>toggle(k,k[0].toUpperCase()+k.slice(1),d,config.middleware.includes(k),v=>change("middleware",v?[...config.middleware,k]:config.middleware.filter(x=>x!==k))))}
           </section>
           {guide.mcp&&<div className="callout warning"><Icon name="info" size={18}/><p>Start <code>run_mcp_server.py</code> before building this experiment.</p></div>}
-          <div className="action-bar"><div><strong>Build configuration</strong><small>{ready?"Current agent is ready to run.":"Compile the agent with the selected settings."}</small></div>
+          <div className="action-bar"><small>{profileName.trim()?"Building also saves this profile.":"Add a name to save this agent when building."}</small>
             <div className="action-buttons"><button className="outline-button" disabled={busy||saving} onClick={clear}>Clear session</button>{info("clear")}
-              <button className="primary" disabled={busy||saving||profileBusy} onClick={save}><Icon name="layers" size={17}/>{saving?"Building…":"Build agent"}</button>{info("build")}</div></div>
+              <button className="primary" disabled={busy||saving||profileBusy||!models.some(m=>m.id===config.model_profile_id)} onClick={save}><Icon name="layers" size={17}/>{saving?"Building…":"Build agent"}</button>{info("build")}</div></div>
         </div>}
-        {view==="Models"&&<ModelLibrary config={config} onApply={settings=>{setConfig(c=>({...c,...settings,api_key:""}));setDirty(true);setView("Configure");}}/>}
         {view==="History"&&<RunHistory busy={busy} onOpen={r=>{void (async()=>{try {
           const output:RunResult=await api("/runs/"+r.id+"/result");
           setEvents([]);setRun(r.id);setTraceRun(r.id);setThread(r.thread_id);setResult(output);setBusy(false);
@@ -525,4 +518,8 @@ function App() {
   </div>;
 }
 
-createRoot(document.getElementById("root")!).render(<App/>);
+function ModelsWindow() {
+  useLayoutEffect(()=>{document.documentElement.dataset.theme=readTheme();},[]);
+  return <ModelLibrary onClose={()=>{if(window.opener)window.close();else window.location.assign("/");}}/>;
+}
+createRoot(document.getElementById("root")!).render(new URLSearchParams(window.location.search).has("models")?<ModelsWindow/>:<App/>);

@@ -8,7 +8,10 @@ The local MCP server owns its sample database. The client discovers tools and ca
 
 ## Runtime boundaries
 
-The UI sends configuration to the backend. Credentials remain in memory for that session. The browser holds the password field until it is cleared or the page is closed. Only loopback hosts and expected browser origins are accepted.
+The UI sends configuration to the backend. Model credentials are protected on
+the hosting machine and are never returned to the browser. Windows uses DPAPI
+under the backend account. The server accepts private-network hosts and checks
+browser origins. The dashboard has no login, so restrict network access.
 
 SQLite stores graph checkpoints. The store backend uses an in-memory store, which resets with the backend. The reference backend writes under data/reference. Do not use real sensitive records in this lab.
 

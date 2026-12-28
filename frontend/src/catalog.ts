@@ -1,9 +1,9 @@
 export type Graph = {nodes: string[]; edges: {source: string; target: string; conditional: boolean}[]; mermaid: string;
   node_details?:Record<string,{implementation:string;name?:string|null;file?:string|null;line?:number}>};
 export type EventRow = {seq: number; type: string; namespace?: string[]; data?: unknown; status?: string; [key: string]: unknown};
-export type Config = {scenario: string; api_key: string; model: string; mode: "scripted" | "gemini" | "azure"; azure_endpoint: string; azure_deployment: string; azure_api_style: "v1" | "dated"; azure_auth: "key" | "entra"; azure_api_version: string; azure_send_temperature: boolean; temperature: number; max_tokens: number; recursion_limit: number; system_prompt: string; tools: string[]; middleware: string[]; compiled: boolean; structured: boolean; subagents: boolean; approvals: boolean; memory: boolean; skills: boolean; backend: "state" | "store"};
+export type Config = {scenario: string; api_key: string; model_profile_id: string; model: string; mode: "scripted" | "gemini" | "azure"; azure_endpoint: string; azure_deployment: string; azure_api_style: "v1" | "dated"; azure_auth: "key" | "entra"; azure_api_version: string; azure_send_temperature: boolean; temperature: number; max_tokens: number; recursion_limit: number; system_prompt: string; tools: string[]; middleware: string[]; compiled: boolean; structured: boolean; subagents: boolean; approvals: boolean; memory: boolean; skills: boolean; backend: "state" | "store"};
 export const initial: Config = {
-  scenario:"basic", api_key:"", model:"gemini-2.5-flash", mode:"scripted", temperature:0,
+  scenario:"basic", api_key:"", model_profile_id:"", model:"gemini-2.5-flash", mode:"scripted", temperature:0,
   azure_endpoint:"", azure_deployment:"", azure_api_style:"v1", azure_auth:"key", azure_api_version:"", azure_send_temperature:false,
   max_tokens:2048, recursion_limit:40, system_prompt:"You are a helpful order management assistant.",
   tools:["local"], middleware:["observe"], compiled:false, structured:false, subagents:false,

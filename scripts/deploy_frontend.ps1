@@ -34,4 +34,4 @@ catch {
     }
     throw
 }
-Write-Host 'Frontend deployed locally. Debug run_backend.py and open http://127.0.0.1:8000'
+Write-Host 'Frontend deployed. Start run_backend.py and open http://127.0.0.1:7986'

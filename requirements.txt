@@ -2,6 +2,7 @@ deepagents>=0.5.2,<1
 langchain-google-genai>=4,<5
 langchain-openai>=1,<2
 azure-identity>=1.17,<2
+cryptography>=42,<47
 langchain-mcp-adapters>=0.1,<1
 mcp>=1.9,<2
 fastapi>=0.115,<1

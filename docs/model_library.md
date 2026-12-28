@@ -1,16 +1,28 @@
 # Model library
 
-Open **Models** to save the current model settings under a reusable name.
-Choose a saved model and select **Use model in agent** to copy its settings
-to the current configuration. Enter the API key again in Configure when needed.
+Select **Add model** in the top bar to open the model management window. Choose
+Scripted, Gemini or Azure OpenAI and enter a unique name and the provider
+settings. Azure supports API keys and Microsoft Entra ID. Save the model to
+make its name available in the agent's **Saved model** selector.
 
-The direct model test sends the current configuration and prompt to the
-provider and may incur charges. Profiles are stored locally in
-`data/model_profiles.sqlite` and do not contain provider API keys. Agent
-profiles retain a copy of model settings. Editing a model profile does not
-change existing agents.
+Use **Test model** with a prompt to send a direct request. Live provider tests
+may incur charges. When editing a saved model, the stored key is reused if the
+provider, authentication type and endpoint remain the same. Enter a new key
+when changing those settings.
 
-Search and filter profiles by provider. Export, import or duplicate profiles
-from the Models page. The direct test uses the selected profile when one is
-selected and otherwise uses the current configuration. A matching provider key
-must be supplied in the current configuration for key-based authentication.
+Agent profiles store the model ID. The backend loads the corresponding model
+settings when the agent is built. After editing a model, rebuild the agent to
+use the new settings. A model referenced by a saved agent cannot be deleted
+until that agent selects another model.
+
+Model settings and protected credentials are stored in
+`data/model_profiles.sqlite` on the hosting machine. Windows uses DPAPI under
+the account running the backend. On other operating systems, set
+`LAB_MODEL_ENCRYPTION_KEY` to a Fernet key before saving or using stored API
+keys. Generate one with `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`.
+Keep that key outside the repository and back it up securely.
+
+API keys are never returned to the browser. DPAPI-protected credentials require
+the original Windows account and machine. Existing model profiles created
+before credential storage was added may need their keys entered again.
+The dashboard has no login, so restrict access to trusted users on your network.

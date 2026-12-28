@@ -32,7 +32,24 @@ Start the backend from the project folder.
 
     .venv\Scripts\python.exe run_backend.py
 
-Open http://127.0.0.1:8000 in your browser. For MCP experiments, open a
+The backend binds to all IPv4 interfaces on the PC running it. At startup it
+prints the hosting PC's detected addresses. Open the appropriate
+`http://HOSTING_PC_IPV4:7986` from another device on the same trusted network.
+Use `ipconfig` on the hosting PC to identify the active adapter if several
+addresses appear. The dashboard uses the address it was opened on for API calls.
+If Windows Firewall blocks access, allow inbound TCP 7986 on the
+Private profile from the local subnet using an administrator PowerShell window.
+
+~~~powershell
+New-NetFirewallRule -DisplayName "Deep Agents Lab 7986" -Direction Inbound -Protocol TCP -LocalPort 7986 -Profile Private -RemoteAddress LocalSubnet -Action Allow
+~~~
+
+The backend listens on all IPv4 interfaces. The dashboard has no login and
+exposes runs, prompts, settings and execution controls to anyone who can reach
+it. Use only on a trusted LAN and do not forward the port to the internet.
+If a trusted NAT setup presents a different IP, set `LAB_ALLOWED_HOST_IPS` to
+that IP before starting the backend. Separate multiple IPs with commas.
+For MCP experiments, open a
 second CMD window in the same project folder and run
 
     .venv\Scripts\python.exe run_mcp_server.py
@@ -40,25 +57,38 @@ second CMD window in the same project folder and run
 In PyCharm Community, select `.venv\Scripts\python.exe` as the interpreter
 and debug `run_backend.py`. Debug `run_mcp_server.py` separately when needed.
 
-Choose Scripted mode for free local experiments. For Azure OpenAI, select it
-in the dashboard and enter your resource endpoint, deployment name and API
-key, or use Microsoft Entra ID. See [Azure setup](docs/azure_openai.md).
+Use **Add model** in the top bar to create and test a model in a separate
+window. Choose the saved model by name in Configure. Scripted local mode is
+available for free experiments. See [Model library](docs/model_library.md) and
+[Azure setup](docs/azure_openai.md).
 
 In **Configure**, save named agent profiles to retain descriptions and settings
 across restarts and Git pulls. Profiles live in the ignored local `data/` folder.
-Use JSON export and import to transfer them between machines. API keys are never
-included in saved profiles.
+Use JSON export and import to transfer agent definitions between machines.
+Model credentials stay on the hosting machine and must be configured on the
+destination host separately.
 
 ## Subsequent runs
 
-Start the backend with the command above. Rebuild the frontend after changing
-React source using the deployment script. Reinstall requirements when Python
-dependencies change. API keys and local virtual environments should remain
-outside Git.
+To update the hosting PC, stop the running backend with Ctrl+C. From the
+project folder in CMD, pull the latest changes, install dependencies, rebuild
+the dashboard and start the backend.
 
-No environment file is required for normal use. Use Clear session to remove
-credentials. This local development application should not be exposed to the
-internet.
+~~~cmd
+git pull
+.venv\Scripts\python.exe -m pip install -r requirements.txt
+powershell -ExecutionPolicy Bypass -File scripts\deploy_frontend.ps1
+.venv\Scripts\python.exe run_backend.py
+~~~
+
+For a normal restart without code changes, run only
+`.venv\Scripts\python.exe run_backend.py`. The frontend deployment script
+rebuilds the static dashboard after React changes. Keep API keys and the local
+virtual environment outside Git.
+
+No environment file is required for normal use. Clear session removes the
+runtime session. Manage saved credentials through Add model. This application
+has no login and should not be exposed to the internet.
 
 ## Workflow
 
