@@ -44,13 +44,13 @@ def describe_event(kind, data):
                    available_tools=[attr(t, "name") for t in d.get("tools") or []], settings=d.get("settings"))
     elif kind in ("model_result", "model_error", "model_duration"):
         result = d.get("result")
-        messages = attr(result, "result", []) or []
+        messages = attr(result, "result") or attr(result, "messages", []) or []
         ctx.update(sender="Model", receiver="Agent", trigger="Model invocation " + kind.split("_")[1],
                    summary=kind.replace("_", " ").capitalize(), correlation_id=d.get("call_id"),
                    error=d.get("error"), error_message=d.get("message"), duration_ms=d.get("ms"),
                    messages=[message_route(message_view(m), runtime.get("langgraph_node") or "Agent") for m in messages]
                    if isinstance(messages, (list, tuple)) else [])
-    elif kind.startswith("tool_"):
+    elif kind in ("tool_call", "tool_result", "tool_duration", "tool_error"):
         call = d.get("tool_call") or {}
         name = attr(call, "name") or d.get("tool_name") or "Tool"
         result = d.get("result")
@@ -131,7 +131,7 @@ def describe_event(kind, data):
         }
         sender, receiver, trigger = descriptions[kind]
         ctx.update(sender=sender, receiver=receiver, trigger=trigger, summary=kind.replace("_", " ").capitalize(),
-                   tool_call_id=d.get("tool_call_id"), arguments=d.get("arguments"))
+                   tool_call_id=d.get("tool_call_id"), arguments=d.get("arguments"), tool_name=d.get("name"))
     if runtime:
         ctx["runtime"] = runtime
         ctx["node"] = runtime.get("langgraph_node")

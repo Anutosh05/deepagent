@@ -95,9 +95,16 @@ reports the versions in the backend environment.
 
 ## Running and inspecting
 
-Thread IDs identify checkpoint histories. Reusing an ID can continue a prior
-conversation. Use a new ID for a clean experiment. The same ID can be used by
-different configurations, so choose IDs deliberately.
+Leave **Thread ID** blank for a fresh conversation on each run. Choose
+**Continue** or enter an existing thread ID to reuse checkpoint history.
+Reusing a thread can bring earlier messages into model inputs, state and
+checkpoints, even across different agent configurations. Approvals resume
+on the original thread. Opening History leaves the next run's thread unchanged.
+
+The inspector identifies the run and thread separately. Event numbers are
+local to one run. For parallel tools, check the tool-call ID and graph task ID
+beside the payload. Search either ID to follow one branch. Deep trace requires
+an explicit recording selection when the active run has no capture.
 
 | Inspector view | Use |
 | --- | --- |
@@ -227,7 +234,8 @@ Approvals. Failed and cancelled runs show their status here as well.
 
 If the event stream disconnects, the dashboard attempts to retrieve the result
 from the result endpoint. The endpoint returns `running` until the run ends.
-Results are held in backend memory and are unavailable after a restart.
+Completed results and graph events are also saved in the run archive.
+The in-memory timeline and compiled graph are unavailable in archived views.
 
 With the backend running, use the Vite development server from the frontend
 directory.

@@ -18,6 +18,11 @@ from backend.middleware.observe import event_sink
 from backend.middleware.deep_observe import runtime_context
 from backend.agents.factory import build_agent
 from backend.mcp.client import discover_tools
+from backend.scenarios import required_mcp_tools
+
+
+class MissingScenarioTools(ValueError):
+    """A scripted experiment cannot run its required steps."""
 
 FLOW_MAX_BYTES = 64 * 1024 * 1024
 FLOW_MAX_EVENTS = 20000
@@ -76,6 +81,7 @@ class Run:
                 return None
             try:
                 row = self.flow.add(kind, data, namespace, runtime)
+                row["run_id"] = self.id
             except Exception:
                 self._record({"type": "flow_warning", "message": "A runtime event could not be captured."})
                 return None
@@ -89,7 +95,7 @@ class Run:
             self.flow_bytes += size
             self.sequence += 1
             self.revision += 1
-            event = {"seq": self.sequence, "revision": self.revision, "type": "flow", "data": row}
+            event = {"seq": self.sequence, "revision": self.revision, "type": "flow", "data": row, "run_id": self.id}
             self.flow_events.append(event)
             return event
 
@@ -109,7 +115,7 @@ class Run:
                 context = describe_event(kind, event)
         except Exception:
             context = None  # Attribution must never interrupt an agent run.
-        self.events.append({"seq": self.sequence, "revision": self.revision,
+        self.events.append({"seq": self.sequence, "revision": self.revision, "run_id": self.id,
                             **self.flow.snapshot.redact_json(safe_json(event)),
                             **({"context": self.flow.snapshot.redact_json(safe_json(context))} if context else {})})
 
@@ -120,7 +126,8 @@ class Run:
     def _record_message(self, namespace, message, metadata):
         """Keep one timeline row per streamed message, including parallel subgraphs."""
         scope = (tuple(namespace or ()), metadata.get("langgraph_node"),
-                 metadata.get("langgraph_step"), metadata.get("langgraph_checkpoint_ns"))
+                 metadata.get("langgraph_step"), metadata.get("langgraph_checkpoint_ns"),
+                 getattr(message, "tool_call_id", None))
         role = getattr(message, "type", "")
         if role and role.endswith("MessageChunk"):
             role = role.removesuffix("MessageChunk").lower()
@@ -224,9 +231,15 @@ class Lab:
         warnings = []
         if "mcp" in config.tools:
             try:
-                remote = await asyncio.wait_for(discover_tools(), timeout=8)
+                remote = await asyncio.wait_for(discover_tools(retry="retry" in config.middleware), timeout=8)
             except Exception as exc:
                 warnings.append("MCP unavailable. Start run_mcp_server.py and save settings again. " + type(exc).__name__)
+        if config.mode == "scripted":
+            missing = required_mcp_tools(config.scenario) - {tool.name for tool in remote}
+            if missing:
+                raise MissingScenarioTools(
+                    f"Missing MCP tools ({', '.join(sorted(missing))}). "
+                    "Enable MCP, start run_mcp_server.py on the host and rebuild the agent.")
         agent = build_agent(config, self.checkpointer, self.store, remote)
         sid = uuid.uuid4().hex
         self.sessions[sid] = (config, agent)

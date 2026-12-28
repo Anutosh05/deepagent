@@ -1,1 +1,1 @@
-{"root":["./src/documentation.tsx","./src/traceinspector.tsx","./src/catalog.ts","./src/help.ts","./src/main.tsx","./src/ui.tsx","./vite.config.ts"],"version":"5.9.3"}
+{"root":["./src/agentprofiles.tsx","./src/documentation.tsx","./src/executiongraph.tsx","./src/graphexplorer.tsx","./src/modellibrary.tsx","./src/tracecontext.tsx","./src/traceinspector.tsx","./src/catalog.ts","./src/help.ts","./src/main.tsx","./src/ui.tsx","./vite.config.ts"],"version":"5.9.3"}

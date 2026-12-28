@@ -67,8 +67,13 @@ def build_agent(config, checkpointer=None, store=None, remote_tools=()):
             explanation: str
         kwargs["response_format"] = ToolStrategy(OrderReport)
     if config.subagents:
+        # The researcher has its own task. Replaying the parent's script here
+        # would delegate again or attempt the parent's approval-protected write.
+        researcher = create_model(config.model_copy(update={"scenario": "order"})) if config.mode == "scripted" else model
         kwargs["subagents"] = [{"name": "researcher", "description": "Investigate sample orders and knowledge.",
-            "system_prompt": "Research the requested order using available tools.", "tools": tools, "model": model}]
+            "system_prompt": "Research the requested order using available tools.",
+            "tools": [t for t in tools if t.name != "create_ticket"], "model": researcher,
+            "middleware": [DeepObserveMiddleware()]}]
     if config.compiled:
         from langgraph.graph import StateGraph, MessagesState, START, END
         from langchain_core.messages import AIMessage

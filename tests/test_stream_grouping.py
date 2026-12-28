@@ -1,4 +1,4 @@
-from langchain_core.messages import AIMessage, AIMessageChunk
+from langchain_core.messages import AIMessage, AIMessageChunk, ToolMessage
 import json
 import httpx
 import pytest
@@ -36,6 +36,15 @@ def test_parallel_and_anonymous_messages_do_not_merge():
     run.finish_messages()
     assert [e["data"]["content"] for e in run.events] == ["A1", "B2"]
     assert all(e["complete"] for e in run.events)
+
+
+def test_tool_messages_with_identical_stream_metadata_stay_separate():
+    run = Run("run", "session", "thread")
+    for call, value in (("first", "12"), ("second", "30")):
+        run.record_message((), ToolMessage(content=value, tool_call_id=call), {"langgraph_node": "tools"})
+    run.finish_messages()
+    assert [(row["tool_call_id"], row["payload"]["message"]["content"]) for row in run.flow.rows] == [
+        ("first", "12"), ("second", "30")]
 
 
 def test_tool_call_chunks_are_merged():

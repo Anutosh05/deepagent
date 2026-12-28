@@ -1,6 +1,8 @@
 """Reproducible tool sequences for the scripted model. Tool names are checked at runtime."""
 SCENARIOS = {
     "basic": [],
+    "memory": [],
+    "skills": [("read_file", {"file_path": "/reference/skills/order-review/SKILL.md"})],
     "full": [("write_todos", {"todos": [{"content": "Review order", "status": "in_progress"}]}),
              ("get_order", {"order_id": "ORD-100"}),
              ("write_file", {"file_path": "/report.txt", "content": "Order reviewed"}),
@@ -23,6 +25,13 @@ SCENARIOS = {
     "retry": [("fail_once", {"key": "lab-retry"})],
     "knowledge": [("search_documents", {"query": "shipping"})],
 }
+
+def required_mcp_tools(scenario):
+    required = {name for name, _ in SCENARIOS.get(scenario, ())
+                if name in {"get_order", "search_documents", "create_ticket", "fail_once"}}
+    if scenario == "delegation":
+        required.add("get_order")
+    return required
 
 def catalog():
     return [{"id": key, "steps": [name for name, _ in steps]} for key, steps in SCENARIOS.items()]

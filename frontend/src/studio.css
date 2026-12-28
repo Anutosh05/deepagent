@@ -88,3 +88,4 @@
 }
 @media(max-width:410px) { .brand div { display:none; } }
 @media(forced-colors:active) { .agent-features .toggle-row input { appearance:auto; } }
+.run-identity { overflow-wrap:anywhere; margin-bottom:10px; }

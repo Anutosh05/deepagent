@@ -20,7 +20,7 @@ from backend.config import SessionConfig, RunRequest, ResumeRequest, AgentProfil
 from backend.agent_profiles import AgentProfileStore, ProfileNotFound, ProfileNameConflict
 from backend.model_profiles import ModelProfileStore
 from backend.run_history import RunHistory
-from backend.runtime import Lab
+from backend.runtime import Lab, MissingScenarioTools
 from backend.debugging.inspectors import safe_json, source_map
 from backend.debugging.deep_trace import TraceArchive
 from backend.mcp.client import discover_tools
@@ -105,6 +105,8 @@ def create_app(profile_path=None):
             return await app.state.lab.configure(config)
         except ProfileNotFound as exc:
             raise HTTPException(404, "Selected model profile no longer exists") from exc
+        except MissingScenarioTools as exc:
+            raise HTTPException(400, str(exc)) from exc
         except ValueError as exc:
             # Provider validation messages here contain no submitted credentials.
             raise HTTPException(400, detail="Invalid model configuration. Check endpoint, deployment and API version.") from exc
@@ -252,12 +254,12 @@ def create_app(profile_path=None):
             if not archived:
                 raise HTTPException(404, "Run not found")
             page = await asyncio.to_thread(app.state.run_history.page, rid, after, limit)
-            return {**page, "status": archived["status"]}
+            return {**page, "status": archived["status"], "run_id": rid}
         with run.lock:
             # Flow IDs are contiguous and start at one.
             rows = run.flow_events[after:after + limit + 1]
             page = [e["data"] for e in rows[:limit]]
-            return {"events": page, "next_after": page[-1]["id"] if page else after,
+            return {"run_id": rid, "events": page, "next_after": page[-1]["id"] if page else after,
                     "has_more": len(rows) > limit, "status": run.status}
 
     @app.get("/api/runs/{rid}/result")

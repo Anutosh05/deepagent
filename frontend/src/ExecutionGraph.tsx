@@ -5,7 +5,7 @@ import type { EventRow } from "./catalog";
 import { Info, type HelpTopic } from "./ui";
 
 type FlowEvent = {
-  id:number; kind:string; category:string; source:string; target:string; trigger:string;
+  run_id?:string; id:number; kind:string; category:string; source:string; target:string; trigger:string;
   namespace:string[]; scope:string; node?:string; step?:number; ms:number;
   call_id?:string; tool_call_id?:string; task_id?:string;
   parents:{id:number; relation:string}[]; context:unknown; payload:unknown; complete?:boolean;
@@ -30,6 +30,7 @@ const help:HelpTopic = {title:"Live execution graph",summary:"Each card is an ob
 const title = (s:string) => s.replace(/^(graph_|middleware_)/,"").replaceAll("_"," ");
 const short = (s:string,n=36) => s.length>n?s.slice(0,n-1)+"…":s;
 const eventTitle = (r:FlowEvent) => {
+  if(r.tool_call_id&&!r.kind.startsWith("middleware_"))return title(r.kind)+" / "+r.tool_call_id;
   const p=r.payload as {middleware?:string;hook?:string}|null;
   return r.kind.startsWith("middleware_")&&p?.middleware
     ? `${p.middleware} · ${p.hook??"hook"} · ${title(r.kind)}` : title(r.kind);
@@ -109,10 +110,11 @@ function svg(nodes:Node[], edges:Edge[]) {
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${minX} ${minY} ${w} ${h}" font-family="Arial"><defs><marker id="a" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#77849b"/></marker></defs>${lines}${boxes}</svg>`;
 }
 
-export function ExecutionGraph({events,run,busy,theme,onHelp,experimentsCollapsed,onToggleExperiments}:{
-  events:EventRow[];run:string;busy:boolean;theme:"light"|"dark";onHelp:(t:HelpTopic)=>void;
+export function ExecutionGraph({events,run,thread,archived,busy,theme,onHelp,experimentsCollapsed,onToggleExperiments}:{
+  events:EventRow[];run:string;thread:string;archived:boolean;busy:boolean;theme:"light"|"dark";onHelp:(t:HelpTopic)=>void;
   experimentsCollapsed:boolean;onToggleExperiments:()=>void
 }) {
+  const [loadError,setLoadError]=useState("");
   const [history,setHistory]=useState<FlowEvent[]>([]);
   const [categories,setCategories]=useState<string[]>(lanes),[excluded,setExcluded]=useState<string[]>([]);
   const [search,setSearch]=useState("");
@@ -192,33 +194,37 @@ export function ExecutionGraph({events,run,busy,theme,onHelp,experimentsCollapse
   useEffect(()=>{try{localStorage.setItem("deep-agents-inspector-size",String(inspectorSize));}catch{/* Storage may be unavailable. */}},[inspectorSize]);
   const [initialized,setInitialized]=useState(false);
   useEffect(()=>{
-    setHistory([]);setSelected(null);positions.current.clear();
-  },[run]);
-  useEffect(()=>{
     if(!run)return;
+    setLoadError("");
     const controller=new AbortController();
     async function load() {
       let after=0;const result:FlowEvent[]=[];
       try {
         do {
           const response=await fetch(`/api/runs/${run}/flow?after=${after}&limit=500`,{signal:controller.signal});
-          if(!response.ok)return;
-          const page=await response.json() as {events:FlowEvent[];next_after:number;has_more:boolean};
+          if(!response.ok)throw Error("Could not load graph for run "+run);
+          const page=await response.json() as {run_id:string;events:FlowEvent[];next_after:number;has_more:boolean};
+          if(page.run_id!==run||page.events.some(r=>r.run_id&&r.run_id!==run))
+            throw Error("Graph response belongs to a different run.");
           result.push(...page.events);
           if(!page.has_more||page.next_after<=after)break;
           after=page.next_after;
         } while(!controller.signal.aborted);
         if(!controller.signal.aborted)setHistory(result);
-      } catch { /* Live events remain available if history cannot be loaded. */ }
+      } catch(error) {if(!controller.signal.aborted)setLoadError(String(error));}
     }
     void load();
     return ()=>controller.abort();
   },[run,busy]);
   const rows=useMemo(()=>{
     const map=new Map<number,FlowEvent>(history.map(r=>[r.id,r]));
-    for(const e of events) if(e.type==="flow") {const r=e.data as FlowEvent;map.set(r.id,r);}
+    for(const e of events) if(e.type==="flow"&&e.run_id===run) {
+      const r=e.data as FlowEvent;
+      // A completed archive may have the final revision of a streamed message.
+      if(r.run_id===run&&(!map.get(r.id)?.complete||r.complete))map.set(r.id,r);
+    }
     return [...map.values()].sort((a,b)=>a.id-b.id);
-  },[history,events]);
+  },[history,events,run]);
   const kinds=useMemo(()=>{
     const result:Record<string,Set<string>>=Object.fromEntries(lanes.map(c=>[c,new Set(knownKinds[c]??[])]));
     for(const r of rows) (result[r.category]??=new Set()).add(r.kind);
@@ -238,7 +244,7 @@ export function ExecutionGraph({events,run,busy,theme,onHelp,experimentsCollapse
   });
   const visible=useMemo(()=>rows.filter(r=>categories.includes(r.category)&&!excluded.includes(kindKey(r.category,r.kind))&&
     (!minTime||r.ms>=Number(minTime))&&(!maxTime||r.ms<=Number(maxTime))&&
-    (!deferredSearch||[r.kind,r.source,r.target,r.scope,r.node,r.trigger].join(" ").toLowerCase().includes(deferredSearch))),
+    (!deferredSearch||[r.kind,r.source,r.target,r.scope,r.node,r.trigger,r.tool_call_id,r.task_id,r.call_id].join(" ").toLowerCase().includes(deferredSearch))),
     [rows,categories,excluded,deferredSearch,minTime,maxTime]);
   const topologyKey=useMemo(()=>JSON.stringify([rows.map(r=>[r.id,r.parents]),visible.map(r=>r.id)]),[rows,visible]);
   const edges=useMemo(()=>{
@@ -333,10 +339,13 @@ export function ExecutionGraph({events,run,busy,theme,onHelp,experimentsCollapse
     window.addEventListener("keydown",close);
     return ()=>window.removeEventListener("keydown",close);
   },[focus]);
-  const current=selected?.node?rows.find(r=>r.id===selected.node):undefined;
+  const current=selected?.node?visible.find(r=>r.id===selected.node):undefined;
   const edge=selected?.edge?edges.find(e=>e.id===selected.edge):undefined;
   const from=edge?rows.find(r=>String(r.id)===edge.source):undefined;
   const to=edge?rows.find(r=>String(r.id)===edge.target):undefined;
+  useEffect(()=>{
+    if(selected&&!current&&!edge)setSelected(null);
+  },[selected,current,edge]);
   const selectedIndex=current?visible.findIndex(r=>r.id===current.id):-1;
   const stateDiff=useMemo(()=>{
     if(!current||current.kind!=="graph_values")return null;
@@ -363,7 +372,7 @@ export function ExecutionGraph({events,run,busy,theme,onHelp,experimentsCollapse
     style={{"--inspector-size":inspectorSize+"%"} as React.CSSProperties}>
     <div ref={workbench} className={"flow-workbench"+(inspectorCollapsed?" inspector-collapsed":"")}>
     <div className="flow-main">
-    <div className="flow-heading"><div className="heading-line"><h3>Live event timeline</h3><Info topic={help} onOpen={onHelp}/></div>
+    <div className="flow-heading"><div className="heading-line"><h3>{archived?"Saved event timeline":"Live event timeline"}</h3><Info topic={help} onOpen={onHelp}/></div>
       <div className="flow-heading-actions">
         {!focus&&!fullscreen&&<button className="outline-button" aria-expanded={!experimentsCollapsed} onClick={onToggleExperiments}>
           {experimentsCollapsed?"Show experiments":"Hide experiments"}</button>}
@@ -426,7 +435,9 @@ export function ExecutionGraph({events,run,busy,theme,onHelp,experimentsCollapse
       </details>
       <div className="flow-filter-note">{visible.length} / {rows.length} events · Dashed links show order or hidden events</div>
     </div>}
-    {!rows.length&&<p className="muted">{run?"Waiting for runtime events.":"Run an agent to populate the live graph."}</p>}
+    {archived&&rows.length>0&&!rows[0].run_id&&<p className="muted">Older recording. Parallel task links may be inaccurate. Run the experiment again to capture corrected links.</p>}
+    {loadError&&<p role="alert">{loadError}</p>}
+    {!loadError&&!rows.length&&<p className="muted">{run?"Waiting for runtime events.":"Run an agent to populate the live graph."}</p>}
     <div ref={canvas} className="graph graph-canvas flow-canvas"><ReactFlow nodes={nodes} edges={edges} nodeTypes={nodeTypes}
       onlyRenderVisibleElements={nodes.length>150}
       onInit={i=>{instance.current=i;setInitialized(true);}} onNodesChange={onNodesChange} colorMode={theme}
@@ -459,12 +470,15 @@ export function ExecutionGraph({events,run,busy,theme,onHelp,experimentsCollapse
         <button disabled={!selected} onClick={()=>setSelected(null)} aria-label="Clear selection">×</button>
         <button onClick={()=>setInspectorCollapsed(true)} aria-label="Collapse inspector">−</button>
       </div></div>
+      {run&&<small className="run-identity">{archived?"Saved run":"Run"} <code>{run}</code><br/>Thread <code>{thread}</code></small>}
       {current?<><span className="eyebrow">EVENT #{current.id}</span><h3>{eventTitle(current)}</h3>
         <p><strong>{current.source}</strong> → <strong>{current.target}</strong></p><p>{current.trigger}</p>
         <p>Scope {current.scope} · Step {current.step??"unknown"} · {current.ms} ms</p>
         {stateDiff&&<details><summary>Changes since previous state snapshot ({stateDiff.length})</summary>
           <pre>{JSON.stringify(stateDiff,null,2)}</pre></details>}
-        <PayloadView row={current}/>
+        {current.tool_call_id&&<p>Tool call <code>{current.tool_call_id}</code></p>}
+        {current.task_id&&<small className="run-identity">Task <code>{current.task_id}</code></small>}
+        <PayloadView key={current.id} row={current}/>
         <details><summary>Runtime context and IDs</summary><pre>{JSON.stringify({...current,payload:undefined},null,2)}</pre></details>
       </>:edge?<><span className="eyebrow">CONNECTION</span><h3>#{from?.id} → #{to?.id}</h3>
         <p>{String(edge.data?.relation)}{edge.data?.via? ` · ${edge.data.via} hidden events`:""}</p>

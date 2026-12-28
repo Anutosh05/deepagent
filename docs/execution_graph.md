@@ -99,3 +99,17 @@ streamed messages. Fetching pages recovers the current retained history.
 construction. `backend/middleware/deep_observe.py` captures model and tool
 boundaries. `backend/runtime.py` consumes graph streams and manages run
 events. `frontend/src/ExecutionGraph.tsx` renders the interactive graph.
+
+## Identifying parallel calls
+
+Use the run ID to identify the recording. Each graph numbers its own events
+starting at one. A thread can contain several runs when you explicitly continue
+a conversation. Events from earlier turns may appear inside a state snapshot or
+model input on that thread.
+
+Parallel tasks can share a node name. The inspector uses task IDs from the
+runtime checkpoint namespace and matches tool messages and updates by tool-call
+ID within the graph namespace. If the runtime does not identify a task and
+multiple candidates are active, the graph avoids guessing from the node name.
+Older recordings retain their original links. Repeat the run to capture corrected
+parallel task associations.

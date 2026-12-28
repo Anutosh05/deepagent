@@ -1,3 +1,5 @@
+from uuid import uuid4
+
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
@@ -34,8 +36,15 @@ class ScriptedChatModel(BaseChatModel):
                 for i, (name, args) in enumerate(steps)])
         elif index < len(steps) and steps[index][0] in names:
             name, args = steps[index]
+            if name == "fail_once":
+                # New for each execution, stable across retries of this call.
+                args = {**args, "key": f"{args['key']}-{uuid4().hex}"}
             answer = AIMessage(content="", tool_calls=[{"name": name, "args": args,
-                "id": f"lab-call-{index}", "type": "tool_call"}])
+                "id": f"lab-call-{uuid4().hex}", "type": "tool_call"}])
+        elif self.scenario == "memory":
+            loaded = any("/reference/AGENTS.md" in m.text for m in messages if m.type == "system")
+            answer = AIMessage(content="Loaded /reference/AGENTS.md into the model's system prompt."
+                               if loaded else "No memory loaded. Check the memory setting and /reference/AGENTS.md.")
         elif not steps and isinstance(messages[-1], HumanMessage) and "calculate" in names and messages and "calculat" in str(messages[-1].content).lower():
             answer = AIMessage(content="", tool_calls=[{"name": "calculate", "args": {"a":12,"b":8},
                 "id":"lab-call-calc", "type":"tool_call"}])

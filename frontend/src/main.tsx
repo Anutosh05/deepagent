@@ -103,7 +103,13 @@ function App() {
   const [presets,setPresets] = useState<Record<string,Partial<Config>>>({});
   const [sid,setSid] = useState("");
   const [graph,setGraph] = useState<Graph|null>(null);
-  const [thread,setThread] = useState("lab-thread-1");
+  // An empty draft means a fresh checkpoint thread for every submission.
+  const [thread,setThread] = useState("");
+  const [runThread,setRunThread] = useState("");
+  const [savedScenario,setSavedScenario] = useState("");
+  const archived=Boolean(savedScenario);
+  const [opening,setOpening] = useState(false);
+  const inspectRequest = useRef(0);
   const [prompt,setPrompt] = useState(guides.basic.prompt);
   const [events,setEvents] = useState<EventRow[]>([]);
   const [selected,setSelected] = useState<EventRow|null>(null);
@@ -112,11 +118,15 @@ function App() {
   const streamRef = useRef<EventSource|null>(null);
   const flushTimer = useRef<ReturnType<typeof setTimeout>|null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout>|null>(null);
-  useEffect(()=>()=>{
+  function detachStream() {
     streamRef.current?.close();
+    streamRef.current=null;
     if(flushTimer.current) clearTimeout(flushTimer.current);
     if(timerRef.current) clearTimeout(timerRef.current);
-  },[]);
+    flushTimer.current=null;timerRef.current=null;
+    inspectRequest.current++;
+  }
+  useEffect(()=>detachStream,[]);
   const [traceRun,setTraceRun] = useState("");
   const [trace,setTrace] = useState<TraceOptions>(defaultTrace);
   const [busy,setBusy] = useState(false);
@@ -173,7 +183,7 @@ function App() {
     rememberProfile(p.id);
     setProfileId(p.id);setProfileName(p.name);setProfileDescription(p.description);
     setConfig({...initial,...p.config,api_key:""});setDirty(true);setGraph(null);
-    setEvents([]);setSelected(null);setRun("");setTraceRun("");setResult(null);
+    resetInspection();
     setPrompt((guides[p.config.scenario??"basic"]??guides.basic).prompt);
     setView("Configure");setNotice("Profile loaded. Check the saved model and build the agent.");
   }
@@ -215,6 +225,7 @@ function App() {
     } catch(e){setNotice("Could not import profile: "+String(e));} finally {setProfileBusy(false);}
   }
   const guide = guides[config.scenario] ?? guides.basic;
+  const viewingSaved=archived&&view==="Inspect";
   function change<K extends keyof Config>(key:K,value:Config[K]) {
     setConfig(c=>({...c,[key]:value})); setDirty(true);
   }
@@ -226,8 +237,8 @@ function App() {
       azure_api_version:c.azure_api_version,azure_send_temperature:c.azure_send_temperature}));
     setPrompt((guides[name]??guides.basic).prompt);
     setDirty(true); setNotice("Experiment selected. Build the agent to apply these settings.");
-    setEvents([]); setSelected(null); setGraph(null); setExtra(null);
-    setRun(""); setTraceRun(""); setResult(null);
+    setGraph(null);
+    resetInspection();
     setView("Configure");
     setCollapsed(c=>c.filter(g=>g!==guides[name]?.group));
     setMobileCatalog(false);
@@ -240,8 +251,8 @@ function App() {
       if (sid) await fetch("/api/sessions/"+sid,{method:"DELETE"});
       setSid(result.session_id); setGraph(result.graph); setDirty(false);
       setNotice(result.warnings.join(" ") || "Agent built successfully. Run the example below.");
-      setTab("Timeline"); setEvents([]); setSelected(null);
-      setRun(""); setTraceRun(""); setResult(null);
+      setTab("Timeline");
+      resetInspection();
       setView("Run");
       if(profileName.trim()) {
         try {await persistProfile();setNotice(["Agent built and profile saved locally.",...result.warnings].join(" "));}
@@ -251,11 +262,14 @@ function App() {
     } catch(e) {setNotice("Could not build agent: "+String(e)); return false;}
     finally {setSaving(false);}
   }
-  function listen(id:string) {
-    streamRef.current?.close();
-    if(flushTimer.current) clearTimeout(flushTimer.current);
-    flushTimer.current=null;
-    if(timerRef.current) clearTimeout(timerRef.current);
+  function resetInspection() {
+    detachStream();
+    setSavedScenario("");setRunThread("");setThread("");setExtra(null);
+    setRun("");setTraceRun("");setResult(null);setEvents([]);setSelected(null);
+  }
+  function listen(id:string,threadId:string) {
+    detachStream();
+    setSavedScenario("");setRunThread(threadId);setExtra(null);setFilter("");
     setResult(null);
     setRun(id); setEvents([]); setSelected(null); setBusy(true); setTab("Graph"); setGraphView("live");
     setTraceRun(trace.enabled?id:"");
@@ -264,6 +278,7 @@ function App() {
     let recovering=false;
     const pending=new Map<number,EventRow>();
     function flush() {
+      if(streamRef.current!==stream)return;
       if(flushTimer.current) clearTimeout(flushTimer.current);
       flushTimer.current=null;
       if(!pending.size)return;
@@ -289,14 +304,15 @@ function App() {
         const output:RunResult=await api("/runs/"+id+"/result");
         if(streamRef.current!==stream)return;
         if(output.status!=="running") {
-          stream.close();
+          flush();detachStream();
           setResult(output); setBusy(false);
           if(output.status==="interrupted") {setTab("Approvals");setView("Inspect");}
           finishNotice(output.status); return;
         }
       } catch { /* Retry a temporarily unavailable backend. */ }
+      if(streamRef.current!==stream)return;
       if(attempt<30) timerRef.current=setTimeout(()=>void recover(attempt+1),1000);
-      else {setBusy(false);setNotice("Unable to retrieve the result. Check the backend and run again.");}
+      else {detachStream();setBusy(false);setNotice("Unable to retrieve the result. Check the backend and run again.");}
     }
     function finishNotice(status?:string) {
       setNotice(status==="interrupted"?"Paused for approval. Open Approvals to continue.":"Run "+(status||"complete")+". See Agent output above.");
@@ -304,6 +320,7 @@ function App() {
     stream.onmessage = ev=>{
       let row:EventRow;
       try {row=JSON.parse(ev.data);} catch {return;}
+      if(streamRef.current!==stream||row.run_id!==id)return;
       pending.set(row.seq,row);
       if(!flushTimer.current)flushTimer.current=setTimeout(flush,60);
       if(row.type==="result") setResult(row.data as RunResult);
@@ -311,12 +328,13 @@ function App() {
       if(row.type==="history_warning"||row.type==="flow_warning") setNotice(String(row.message));
       if (row.type==="end") {
         flush();
-        stream.close(); setBusy(false);
+        detachStream(); setBusy(false);
         if(row.status==="interrupted") {setTab("Approvals");setView("Inspect");}
         finishNotice(row.status);
       }
     };
     stream.onerror=()=>{
+      if(streamRef.current!==stream)return;
       flush();
       setNotice("Event stream disconnected. Reconnecting and checking the run.");
       if(!recovering){recovering=true;void recover();}
@@ -325,23 +343,31 @@ function App() {
   async function start() {
     try {
       if (dirty || !sid) {setNotice("Build the agent with the current settings first.");return;}
-      const r=await api("/runs",{session_id:sid,thread_id:thread,message:prompt,trace}); listen(r.run_id);
-    } catch(e) {setNotice(String(e));}
+      const threadId=thread.trim()||"lab-"+Array.from(crypto.getRandomValues(new Uint8Array(16)),
+        n=>n.toString(16).padStart(2,"0")).join("");
+      setOpening(true);
+      const r=await api("/runs",{session_id:sid,thread_id:threadId,message:prompt,trace});
+      listen(r.run_id,threadId);setView("Inspect");
+    } catch(e) {setNotice(String(e));} finally {setOpening(false);}
   }
   async function resume(type?:string) {
+    if(!runThread||archived||result?.status!=="interrupted")return;
+    setOpening(true);
     try {
       const d=type?{type}:JSON.parse(decision);
-      const r=await api("/resume",{session_id:sid,thread_id:thread,decisions:[d],trace}); listen(r.run_id);
-    } catch(e) {setNotice(String(e));}
+      const r=await api("/resume",{session_id:sid,thread_id:runThread,decisions:[d],trace}); listen(r.run_id,runThread);
+    } catch(e) {setNotice(String(e));} finally {setOpening(false);}
   }
   async function inspect(path:string) {
-    try {setExtra(await api(path));} catch(e) {setExtra(String(e));}
+    const token=++inspectRequest.current;
+    try {const data=await api(path);if(token===inspectRequest.current)setExtra(data);}
+    catch(e) {if(token===inspectRequest.current)setExtra(String(e));}
   }
   async function clear() {
     try {
       if (sid) await fetch("/api/sessions/"+sid,{method:"DELETE"});
-      setSid(""); change("api_key",""); setGraph(null); setEvents([]); setSelected(null);
-      setRun(""); setTraceRun(""); setResult(null);
+      setSid(""); change("api_key",""); setGraph(null);
+      resetInspection();
       setNotice("Session cleared. Saved models are unchanged.");
     } catch(e) {setNotice(String(e));}
   }
@@ -357,6 +383,18 @@ function App() {
   const openModels=()=>{const win=window.open("/?models=1","deep-agents-models","popup,width=850,height=850");
     if(!win)window.location.assign("/?models=1");else win.focus();};
   const ready=Boolean(sid&&!dirty);
+  const canResume=ready&&!busy&&!opening&&!archived&&result?.status==="interrupted";
+  async function openHistory(item:HistoryItem) {
+    setOpening(true);
+    try {
+      const saved=await api("/run-history/"+item.id);
+      if(saved.id!==item.id)throw Error("Saved run ID mismatch.");
+      detachStream();setSavedScenario(saved.config.scenario||"unknown");setRunThread(saved.thread_id);
+      setEvents([]);setSelected(null);setExtra(null);setFilter("");setNotice("");
+      setRun(item.id);setTraceRun(item.id);setResult(saved.result);
+      setTab("Graph");setGraphView("live");setView("Inspect");
+    } catch(e) {setNotice(String(e));} finally {setOpening(false);}
+  }
 
   function renderInspector() {
     const visible=events.filter(e=>e.type!=="flow"&&e.type.toLowerCase().includes(filter.toLowerCase())&&
@@ -365,21 +403,22 @@ function App() {
       {sectionHead("activity","Execution inspector","Explore the runtime, state and connected tools.","inspect")}
       {busy&&<button className="outline-button" onClick={()=>api("/runs/"+run+"/cancel",{}).catch(e=>setNotice(String(e)))}>Cancel run</button>}
       <nav className="inspector-nav" aria-label="Inspection views">{tabs.map(t=><div key={t} className={"inspect-tab "+(tab===t?"selected":"")}>
-        <button aria-current={tab===t?"page":undefined} onClick={()=>{setTab(t);setExtra(null);setSelected(null);setFilter("");}}>{t}</button>{info(t)}
+        <button aria-current={tab===t?"page":undefined} onClick={()=>{inspectRequest.current++;setTab(t);setExtra(null);setSelected(null);setFilter("");}}>{t}</button>{info(t)}
       </div>)}</nav>
       <div className="inspect-heading"><div className="heading-line"><h3>{tab}</h3>{info(tab)}</div>
         <p>{tabHelp[tab]}</p></div>
-      {tab==="Deep trace"&&<TraceInspector runId={traceRun} busy={busy} onHelp={setHelp}/>}
+      {archived&&["Timeline","State","Middleware"].includes(tab)&&<p>Saved events are available in the Graph tab.</p>}
+      {tab==="Deep trace"&&<TraceInspector key={run} runId={traceRun} busy={busy} onHelp={setHelp}/>}
       {tab==="Graph"&&<>
         <div className="flow-toolbar">
           <button className={graphView==="live"?"primary":"outline-button"} onClick={()=>setGraphView("live")}>Live execution</button>
-          <button className={graphView==="compiled"?"primary":"outline-button"} onClick={()=>setGraphView("compiled")}>Compiled topology</button>
+          <button disabled={archived} title={archived?"Compiled topology was not archived":undefined} className={graphView==="compiled"?"primary":"outline-button"} onClick={()=>setGraphView("compiled")}>Compiled topology</button>
         </div>
-        <React.Suspense fallback={<p role="status">Loading graph…</p>}>{graphView==="live"?<ExecutionGraph events={events} run={run} busy={busy} theme={theme} onHelp={setHelp}
+        <React.Suspense fallback={<p role="status">Loading graph…</p>}>{graphView==="live"?<ExecutionGraph key={run} thread={runThread} archived={archived} events={events} run={run} busy={busy} theme={theme} onHelp={setHelp}
           experimentsCollapsed={sidebarCollapsed} onToggleExperiments={()=>setSidebarCollapsed(v=>!v)}/>:
           <GraphExplorer graph={graph} theme={theme} onHelp={setHelp}/>}</React.Suspense>
       </>}
-      {["Timeline","State","Middleware"].includes(tab)&&<>
+      {!archived&&["Timeline","State","Middleware"].includes(tab)&&<>
         {field("Filter events","Timeline",<input placeholder="Filter by event type" value={filter} onChange={e=>setFilter(e.target.value)}/>)}
         <div className="event-split"><div className="event-list">
           {visible.map(e=><button className={"event-row "+(selected?.seq===e.seq?"selected":"")} key={e.seq} onClick={()=>setSelected(e)}>
@@ -396,16 +435,16 @@ function App() {
         {field("Arguments as JSON","mcp",<input value={mcpArgs} onChange={e=>setMcpArgs(e.target.value)}/>)}
         <button className="primary" onClick={async()=>{try{setExtra(await api("/mcp/invoke",{name:mcpName,arguments:JSON.parse(mcpArgs)}));}catch(e){setExtra(String(e));}}}>Call tool</button>
       </>}
-      {tab==="Checkpoints"&&<button className="primary" onClick={()=>inspect("/threads/"+encodeURIComponent(thread)+"/history")}>Load thread history</button>}
+      {tab==="Checkpoints"&&<button className="primary" disabled={!runThread} onClick={()=>inspect("/threads/"+encodeURIComponent(runThread)+"/history")}>Load thread history</button>}
       {tab==="Sources"&&<button className="primary" onClick={()=>inspect("/sources")}>Find source locations</button>}
       {tab==="Inventory"&&<button className="primary" onClick={()=>inspect("/inventory")}>Inspect installed SDK</button>}
       {tab==="Approvals"&&<>
         <div className="callout warning"><Icon name="info" size={18}/><p>Review the pending action in State before submitting a decision.</p></div>
-        <div className="action-buttons"><button className="primary" disabled={!ready||busy} onClick={()=>resume("approve")}>Approve</button>
-          <button className="outline-button" disabled={!ready||busy} onClick={()=>resume("reject")}>Reject</button></div>
+        <div className="action-buttons"><button className="primary" disabled={!canResume} onClick={()=>resume("approve")}>Approve</button>
+          <button className="outline-button" disabled={!canResume} onClick={()=>resume("reject")}>Reject</button></div>
         <details className="custom-decision"><summary>Custom decision JSON</summary>
           {field("Decision","Approvals",<input value={decision} onChange={e=>setDecision(e.target.value)}/>)}
-          <button className="primary" disabled={!ready||busy} onClick={()=>resume()}>Submit decision</button></details>
+          <button className="primary" disabled={!canResume} onClick={()=>resume()}>Submit decision</button></details>
       </>}
       {extra!==null&&<pre className="result-json">{typeof extra==="string"?extra:JSON.stringify(extra,null,2)}</pre>}
     </section>;
@@ -421,7 +460,7 @@ function App() {
         <button className="outline-button theme-toggle" aria-label="Dark mode" aria-pressed={theme==="dark"}
           title={theme==="dark"?"Switch to light mode":"Switch to dark mode"} onClick={()=>setTheme(t=>t==="dark"?"light":"dark")}>
           <Icon name={theme==="dark"?"sun":"moon"} size={17}/><span>Dark mode</span></button>
-        <button aria-label="Documentation" className="outline-button docs-button" onClick={()=>setView(view==="Docs"?"Configure":"Docs")}><Icon name="book" size={17}/><span>Documentation</span></button></div>
+        <button aria-label="Documentation" className="outline-button docs-button" disabled={opening||saving} onClick={()=>setView(view==="Docs"?"Configure":"Docs")}><Icon name="book" size={17}/><span>Documentation</span></button></div>
     </header>
     {view==="Docs"?<Documentation onBack={()=>setView("Configure")}/>:<div className={"workspace"+(sidebarCollapsed?" sidebar-collapsed":"")}>
       <aside className={"sidebar "+(mobileCatalog?"mobile-open":"")}>
@@ -437,7 +476,7 @@ function App() {
             <button className="group-toggle" aria-expanded={open} onClick={()=>setCollapsed(c=>c.includes(group)?c.filter(x=>x!==group):[...c,group])}>
               <span>{group}</span><Icon name={open?"down":"chevron"} size={15}/></button>
             {open&&<div className="group-items">{entries.map(([id,g])=><div className={"experiment-row "+(config.scenario===id?"active":"")} key={id}>
-              <button className="experiment-select" disabled={busy||!presets[id]} onClick={()=>choose(id)}><span className="item-dot"/><span>{g.title}</span></button>
+              <button className="experiment-select" disabled={busy||opening||saving||!presets[id]} onClick={()=>choose(id)}><span className="item-dot"/><span>{g.title}</span></button>
               <Info topic={experimentTopic(id)} onOpen={setHelp}/>
             </div>)}</div>}
           </div>;
@@ -446,21 +485,24 @@ function App() {
         <div className="sidebar-foot"><Icon name="layers" size={17}/><span>Deep Agents learning lab</span></div>
       </aside>
       <main className="main-area">
-        <div className="breadcrumb"><Icon name="grid" size={15}/><span>Workspace</span><Icon name="chevron" size={14}/><span>{guide.group}</span></div>
-        <div className="page-heading"><div>
+        <div className="breadcrumb"><Icon name="grid" size={15}/><span>Workspace</span><Icon name="chevron" size={14}/><span>{viewingSaved?"Run history":guide.group}</span></div>
+        {viewingSaved?<div className="page-heading"><div>
+          <h1>{guides[savedScenario]?.title??savedScenario}</h1>
+          <p className="lead">Saved execution. The active agent configuration is unchanged.</p>
+        </div></div>:<div className="page-heading"><div>
           <div className="heading-line"><h1>{guide.title}</h1><Info topic={experimentTopic(config.scenario)} onOpen={setHelp}/></div>
           <p className="lead">{guide.about}</p></div>
           <span className={"state-pill "+(busy?"running":ready?"ready":"")}><span className="status-dot"/>{busy?"Running":ready?"Agent ready":"Setup needed"}</span>
-        </div>
+        </div>}
         <nav className="stage-nav" aria-label="Workspace views">{(["Configure","Run","History","Inspect"] as const).map((v,i)=>
-          <button key={v} aria-current={view===v?"page":undefined} className={view===v?"selected":""} onClick={()=>setView(v)}>
+          <button key={v} disabled={opening||saving} aria-current={view===v?"page":undefined} className={view===v?"selected":""} onClick={()=>setView(v)}>
             <Icon name={["sliders","play","file","activity"][i]} size={18}/>{v}</button>)}</nav>
         {notice&&<div className="notice" role="status"><Icon name="info" size={18}/><span>{notice}</span>
           <button className="icon-button" aria-label="Dismiss status" onClick={()=>setNotice("")}><Icon name="close" size={16}/></button></div>}
         {view==="Configure"&&<div className="agent-editor">
           <div className="agent-basics">
           <AgentProfiles profiles={profiles} id={profileId} name={profileName} description={profileDescription}
-            disabled={busy||saving||profileBusy} onName={setProfileName} onDescription={setProfileDescription}
+            disabled={busy||opening||saving||profileBusy} onName={setProfileName} onDescription={setProfileDescription}
             onLoad={loadProfile} onNew={newProfile} onSave={()=>void saveProfile()} onDelete={()=>void deleteProfile()}
             onExport={exportProfile} onImport={file=>void importProfile(file)} onHelp={setHelp}/>
             {field("Saved model","model_profile",<select value={config.model_profile_id} disabled={busy}
@@ -488,27 +530,27 @@ function App() {
           </section>
           {guide.mcp&&<div className="callout warning"><Icon name="info" size={18}/><p>Start <code>run_mcp_server.py</code> before building this experiment.</p></div>}
           <div className="action-bar"><small>{profileName.trim()?"Building also saves this profile.":"Add a name to save this agent when building."}</small>
-            <div className="action-buttons"><button className="outline-button" disabled={busy||saving} onClick={clear}>Clear session</button>{info("clear")}
-              <button className="primary" disabled={busy||saving||profileBusy||!models.some(m=>m.id===config.model_profile_id)} onClick={save}><Icon name="layers" size={17}/>{saving?"Building…":"Build agent"}</button>{info("build")}</div></div>
+            <div className="action-buttons"><button className="outline-button" disabled={busy||opening||saving} onClick={clear}>Clear session</button>{info("clear")}
+              <button className="primary" disabled={busy||opening||saving||profileBusy||!models.some(m=>m.id===config.model_profile_id)} onClick={save}><Icon name="layers" size={17}/>{saving?"Building…":"Build agent"}</button>{info("build")}</div></div>
         </div>}
-        {view==="History"&&<RunHistory busy={busy} onOpen={r=>{void (async()=>{try {
-          const output:RunResult=await api("/runs/"+r.id+"/result");
-          setEvents([]);setRun(r.id);setTraceRun(r.id);setThread(r.thread_id);setResult(output);setBusy(false);
-          setTab("Graph");setGraphView("live");setView("Inspect");
-        }catch(e){setNotice(String(e));}})();}}/>}
+        {view==="History"&&<RunHistory busy={busy||opening||saving} onOpen={r=>void openHistory(r)}/>}
         {view==="Run"&&<div className="view-content"><section className="panel">
           {sectionHead("play","Run an experiment","Send a message to the configured agent.","run")}
           <div className="callout"><Icon name="info" size={18}/><div><strong>Suggested message</strong><p>{guide.prompt}</p></div></div>
-          {field("Thread ID","thread",<input value={thread} disabled={busy} onChange={e=>setThread(e.target.value)}/>,"Reuse an ID to continue its checkpoint history.")}
+          {field("Thread ID","thread",<input value={thread} maxLength={100} placeholder="New thread for each run" disabled={busy||opening} onChange={e=>setThread(e.target.value)}/>,
+            thread.trim()?"This run will use the checkpoint history for this ID.":"Leave blank to start each run with an empty conversation.")}
+          {thread.trim()?<button className="text-button" disabled={busy||opening} onClick={()=>setThread("")}>Use fresh threads</button>:
+            runThread&&<button className="text-button" disabled={busy||opening} onClick={()=>setThread(runThread)}>Continue {runThread}</button>}
           {field("Message to the agent","message",<textarea value={prompt} disabled={busy} onChange={e=>setPrompt(e.target.value)}/>)}
           <div className="action-buttons">
-            <button className="primary" disabled={!ready||busy||saving} onClick={()=>{setView("Inspect");void start();}}><Icon name="play" size={16}/> Run agent</button>
+            <button className="primary" disabled={!ready||busy||saving||opening} onClick={()=>void start()}><Icon name="play" size={16}/> Run agent</button>
             <button className="outline-button" disabled={!busy} onClick={()=>api("/runs/"+run+"/cancel",{}).catch(e=>setNotice(String(e)))}>Cancel run</button>
             <button className="text-button" onClick={()=>setView("Configure")}>Edit configuration</button>
           </div>
           {!ready&&<p className="muted">Build the current configuration before running.</p>}
         </section><TraceSettings value={trace} onChange={setTrace} onHelp={setHelp}/></div>}
         {view==="Inspect"&&<div className="view-content">
+          {run&&<small className="run-identity">{archived?"Saved run":"Run"} <code>{run}</code> &middot; Thread <code>{runThread}</code></small>}
           <ResultPanel result={result} busy={busy} run={run} onHelp={setHelp}/>
           {renderInspector()}
         </div>}

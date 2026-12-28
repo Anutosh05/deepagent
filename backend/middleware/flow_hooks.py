@@ -6,7 +6,7 @@ from uuid import uuid4
 
 from langchain.agents.middleware import AgentMiddleware
 from backend.middleware.observe import active_boundary, event_sink
-from backend.middleware.deep_observe import runtime_context
+from backend.middleware.deep_observe import DeepObserveMiddleware, runtime_context
 
 HOOKS = ("before_agent", "after_agent", "before_model", "after_model",
          "wrap_model_call", "wrap_tool_call")
@@ -117,7 +117,10 @@ def create_observed_deep_agent(factory, **kwargs):
     original_create = factory.__globals__["create_agent"]
 
     def observed_create(*args, **options):
-        options["middleware"] = [instrument_middleware(m) for m in options.get("middleware", [])]
+        # Capture the final prompt after skill and memory injection, and tool
+        # execution only after approval. Preserve the SDK's other hook ordering.
+        stack = sorted(options.get("middleware", []), key=lambda m: isinstance(m, DeepObserveMiddleware))
+        options["middleware"] = [instrument_middleware(m) for m in stack]
         return original_create(*args, **options)
 
     isolated = FunctionType(factory.__code__, {**factory.__globals__, "create_agent": observed_create},

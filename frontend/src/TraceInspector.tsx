@@ -61,6 +61,9 @@ async function read<T>(url:string, signal?:AbortSignal):Promise<T> {
   if(response.status===404&&url==="/api/traces") {
     throw new Error("Trace API unavailable. Restart the backend to load the updated tracing code.");
   }
+  if(response.status===404&&url.startsWith("/api/traces/")) {
+    throw new Error("No deep trace was recorded or retained for this run. Its execution graph is available separately.");
+  }
   const data=await response.json();
   if(!response.ok) throw new Error(typeof data.detail==="string"?data.detail:"Trace request failed");
   return data as T;
@@ -89,8 +92,7 @@ export function TraceInspector({runId,busy,onHelp}:{runId:string; busy:boolean; 
   useEffect(()=>{
     const controller=new AbortController();
     read<TraceStatus[]>("/api/traces",controller.signal).then(rows=>{
-      setRuns(rows);
-      if(!selectedRun&&rows.length) setSelectedRun(rows[0].run_id);
+      if(!controller.signal.aborted) setRuns(rows);
     }).catch(e=>{if(!controller.signal.aborted)setError(String(e));});
     return ()=>controller.abort();
   },[refresh,selectedRun]);
@@ -99,10 +101,11 @@ export function TraceInspector({runId,busy,onHelp}:{runId:string; busy:boolean; 
     const controller=new AbortController();
     const params=new URLSearchParams({after:String(cursor),limit:"50",kind,query,category});
     read<TracePage>("/api/traces/"+selectedRun+"?"+params,controller.signal).then(p=>{
+      if(controller.signal.aborted)return;
       setPage(p);setError("");
-      setSelected(old=>old&&p.events.some(e=>e.seq===old.seq)?old:
+      setSelected(old=>p.events.find(e=>e.seq===old?.seq)??
         p.events.find(e=>e.kind==="model_call"||e.kind==="tool_call")??p.events[0]??null);
-    }).catch(e=>{if(!controller.signal.aborted){setPage(null);setError(String(e));}});
+    }).catch(e=>{if(!controller.signal.aborted){setPage(null);setSelected(null);setError(String(e));}});
     return ()=>controller.abort();
   },[selectedRun,cursor,kind,category,query,refresh]);
   useEffect(()=>{

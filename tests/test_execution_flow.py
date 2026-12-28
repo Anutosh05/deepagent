@@ -74,7 +74,37 @@ async def test_real_parallel_run_records_sdk_middleware_and_tool_routes():
     for call in calls:
         assert any(p["relation"] == "same tool call" and rows[p["id"]-1]["kind"] == "model_result"
                    for p in call["parents"])
+    scheduled = {r["payload"]["input"][0]["id"]: r for r in rows
+                 if r["kind"] == "graph_tasks" and r["node"] == "tools" and "input" in r["payload"]}
+    assert set(scheduled) == {"parallel-0", "parallel-1"}
+    assert len({r["task_id"] for r in scheduled.values()}) == 2
+    for row in rows:
+        assert row["run_id"] == rid
+        if row["node"] == "tools" or row["kind"] == "graph_tools":
+            task = scheduled[row["tool_call_id"]]
+            assert row["task_id"] == task["task_id"]
+            if row["id"] != task["id"]:
+                assert task["id"] in [p["id"] for p in row["parents"]]
+            for parent in row["parents"]:
+                source = rows[parent["id"] - 1]
+                if parent["relation"] != "observed order" and source["tool_call_id"]:
+                    assert source["tool_call_id"] == row["tool_call_id"]
+    results = {r["tool_call_id"]: r["payload"]["result"]["content"]
+               for r in rows if r["kind"] == "tool_result"}
+    assert results == {"parallel-0": "12", "parallel-1": "30"}
     assert not any(e["type"] == "flow_warning" for e in run.events)
+
+
+def test_parallel_scopes_can_reuse_call_ids_and_complete_out_of_order():
+    flow = ExecutionFlow()
+    for branch in ("left", "right"):
+        flow.add("graph_tasks", {"name": "tools", "id": branch, "input": [{"id": "same"}]}, (branch,))
+        flow.add("tool_call", {"tool_call": {"id": "same"}}, runtime={
+            "langgraph_node": "tools", "langgraph_checkpoint_ns": f"{branch}|tools:{branch}"})
+    for branch in ("right", "left"):
+        row = flow.add("graph_tools", {"tool_call_id": "same", "event": "tool-finished"}, (branch,))
+        assert row["task_id"] == branch
+        assert {flow.rows[p["id"] - 1]["task_id"] for p in row["parents"]} == {branch}
 
 
 def test_flow_api_pagination_and_sse(tmp_path, monkeypatch):
@@ -89,6 +119,8 @@ def test_flow_api_pagination_and_sse(tmp_path, monkeypatch):
         stream = client.get(f"/api/runs/{run}/events")
         assert stream.status_code == 200 and '"type": "flow"' in stream.text
         first = client.get(f"/api/runs/{run}/flow?limit=2").json()
+        assert first["run_id"] == run
+        assert all(row["run_id"] == run for row in first["events"])
         assert first["has_more"] and len(first["events"]) == 2
         second = client.get(f"/api/runs/{run}/flow?after={first['next_after']}&limit=2").json()
         assert second["events"][0]["id"] > first["next_after"]
