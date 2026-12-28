@@ -21,6 +21,25 @@ def test_flow_redacts_payload_and_correlates_invocations():
     assert {"id": call["id"], "relation": "same invocation"} in result["parents"]
 
 
+def test_live_timeline_redacts_credentials():
+    run = Run("r", "s", "t")
+    run.flow = ExecutionFlow(["private-value"])
+    run.record({"type": "tool_request", "arguments": {"api_key": "hidden", "text": "private-value"}})
+    row = run.events[0]
+    assert row["arguments"] == {"api_key": "[REDACTED]", "text": "[REDACTED]"}
+    assert "private-value" not in str(row)
+
+
+def test_graph_capture_limit_reports_omissions(monkeypatch):
+    run = Run("r", "s", "t")
+    monkeypatch.setattr("backend.runtime.FLOW_MAX_BYTES", 1)
+    assert run.record_flow("run_started", {}) is None
+    assert run.flow_stopped and run.flow_dropped == 1
+    assert any(event["type"] == "flow_warning" for event in run.events)
+    run.record_flow("run_finished", {})
+    assert run.flow_dropped == 2
+
+
 def test_stream_updates_one_flow_card():
     run = Run("r", "s", "t")
     meta = {"langgraph_node": "model", "langgraph_step": 1}

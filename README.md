@@ -62,6 +62,9 @@ internet.
 
 ## Workflow
 
+For planned improvements and acceptance criteria, see the
+[Improvement roadmap](docs/improvement_roadmap.md).
+
 See the [Frontend guide](docs/frontend_guide.md) for the workspace layout,
 contextual help, settings, inspector views, API routes and troubleshooting.
 The dashboard also includes a searchable Documentation view.
@@ -87,4 +90,8 @@ See docs/debugging.md for source navigation, experiment breakpoints and advanced
 
 ## Limitations
 
-The checkpoint database persists locally under data/. The shared store and session configurations live in memory and reset on restart. Traces are bounded in memory. The application is intended for one local user. MCP tools can write only to the sample business database. Shell execution is not enabled.
+The checkpoint database and completed run history persist locally under data/.
+The shared store and active session configurations live in memory and reset on
+restart. Run history has no automatic retention limit and may contain prompts
+and output. The application is intended for one local user. MCP tools can write
+only to the sample business database. Shell execution is not enabled.

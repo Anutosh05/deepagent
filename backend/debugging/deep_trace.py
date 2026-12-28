@@ -45,6 +45,18 @@ class Snapshot:
         limit = self.options.max_string
         return value if len(value) <= limit else value[:limit] + f"… [truncated {len(value)-limit} characters]"
 
+    def redact_json(self, obj, key=""):
+        """Redact JSON data while preserving its structure for live consumers."""
+        if _sensitive.search(str(key)):
+            return "[REDACTED]"
+        if isinstance(obj, str):
+            return self.string(obj)
+        if isinstance(obj, dict):
+            return {k: self.redact_json(v, k) for k, v in obj.items()}
+        if isinstance(obj, list):
+            return [self.redact_json(v) for v in obj]
+        return obj
+
     def value(self, obj, depth=0, seen=None, key="", budget=None):
         budget = [5000] if budget is None else budget
         budget[0] -= 1

@@ -12,6 +12,7 @@ import { fieldHelp, getTopic } from "./help";
 import { Documentation, experimentTopic } from "./Documentation";
 import { TraceSettings, TraceInspector, defaultTrace, type TraceOptions } from "./TraceInspector";
 import { AgentProfiles, type AgentProfile } from "./AgentProfiles";
+import { ModelLibrary } from "./ModelLibrary";
 
 async function api(path:string, body?:unknown, method="POST") {
   const r = await fetch("/api"+path,{method:body===undefined?"GET":method,
@@ -21,7 +22,40 @@ async function api(path:string, body?:unknown, method="POST") {
   return data;
 }
 type Theme = "light"|"dark";
-type RunResult = {status:string; answer:unknown; structured:unknown; tools:{name:string|null; content:unknown}[]; error:string|null};
+type RunResult = {status:string; answer:unknown; structured:unknown; tools:{name:string|null; content:unknown}[]; error:string|null;
+  flow_capture?:{complete:boolean;dropped:number}};
+type HistoryItem = {id:string;thread_id:string;status:string;finished_at:string};
+function RunHistory({onOpen,busy}:{onOpen:(run:HistoryItem)=>void;busy:boolean}) {
+  const [items,setItems]=useState<HistoryItem[]>([]);
+  const [error,setError]=useState("");
+  const [query,setQuery]=useState("");
+  const [selected,setSelected]=useState<string[]>([]);
+  const [comparison,setComparison]=useState<unknown[]>([]);
+  const refresh=()=>api("/run-history").then(setItems).catch(e=>setError(String(e)));
+  useEffect(()=>{void refresh();},[]);
+  return <section className="panel">
+    <div className="heading-line"><h2>Run history</h2><button className="outline-button" onClick={()=>void refresh()}>Refresh</button></div>
+    <p className="muted">Open a saved execution graph and result. Deleting a run leaves checkpoints unchanged.</p>
+    <input aria-label="Search run history" placeholder="Search thread, status or run ID" value={query} onChange={e=>setQuery(e.target.value)}/>
+    <button className="outline-button" disabled={selected.length!==2} onClick={async()=>{try {
+      setComparison(await Promise.all(selected.map(id=>api("/run-history/"+id))));
+    }catch(e){setError(String(e));}}}>Compare selected runs</button>
+    {error&&<p role="alert">{error}</p>}
+    <div className="event-list">{items.filter(r=>[r.id,r.thread_id,r.status].join(" ").toLowerCase().includes(query.toLowerCase())).map(r=>
+      <div className="event-row" key={r.id}><label><input type="checkbox" aria-label={"Select run "+r.id}
+        checked={selected.includes(r.id)} disabled={!selected.includes(r.id)&&selected.length>=2}
+        onChange={()=>setSelected(old=>old.includes(r.id)?old.filter(id=>id!==r.id):[...old,r.id])}/> Compare</label>
+        <button className="text-button" disabled={busy} onClick={()=>onOpen(r)}>
+        <strong>{r.thread_id}</strong> · {r.status} · {new Date(r.finished_at).toLocaleString()} · {r.id.slice(0,8)}</button>
+        <a href={"/api/run-history/"+r.id+"/download"} download>Export JSON</a>
+        <button className="text-button" onClick={async()=>{if(!window.confirm("Delete this saved run?"))return;try{
+          await api("/run-history/"+r.id,{},"DELETE");setSelected(old=>old.filter(id=>id!==r.id));setComparison([]);await refresh();
+        }catch(e){setError(String(e));}}}>Delete</button></div>)}</div>
+    {!items.length&&<p className="muted">No saved runs yet.</p>}
+    {comparison.length===2&&<div className="field-grid">{comparison.map((row,i)=><div key={selected[i]}>
+      <strong>Run {i+1}</strong><pre className="result-json">{JSON.stringify(row,null,2)}</pre></div>)}</div>}
+  </section>;
+}
 function ResultPanel({result,busy,run,onHelp}:{result:RunResult|null; busy:boolean; run:string; onHelp:(t:HelpTopic)=>void}) {
   const content = (value:unknown) => typeof value==="string" ? value : JSON.stringify(value,null,2);
   return <section className="panel run-result" aria-live="polite">
@@ -30,6 +64,7 @@ function ResultPanel({result,busy,run,onHelp}:{result:RunResult|null; busy:boole
       <p className="result-status">Status · {result.status}</p>
       {result.status==="interrupted" && <p>Waiting for approval. Open Approvals to continue.</p>}
       {result.error && <p role="alert">Run failed: {result.error}</p>}
+      {result.flow_capture&&!result.flow_capture.complete&&<p role="alert">Graph capture reached its limit. {result.flow_capture.dropped} events were omitted.</p>}
       {result.answer!=null && <div className="answer-text">{content(result.answer)}</div>}
       {result.structured!=null && <pre className="result-json">{content(result.structured)}</pre>}
       {result.status==="finished" && result.answer==null && result.structured==null && <p>No final assistant message was returned. Review the timeline and any tool results below.</p>}
@@ -92,7 +127,7 @@ function App() {
   const [mcpArgs,setMcpArgs] = useState('{"order_id":"ORD-100"}');
   const [filter,setFilter] = useState("");
   const [dirty,setDirty] = useState(true);
-  const [view,setView] = useState<"Configure"|"Run"|"Inspect"|"Docs">("Configure");
+  const [view,setView] = useState<"Configure"|"Models"|"Run"|"History"|"Inspect"|"Docs">("Configure");
   const [help,setHelp] = useState<HelpTopic|null>(null);
   const [search,setSearch] = useState("");
   const [collapsed,setCollapsed] = useState<string[]>(groups.slice(1));
@@ -209,6 +244,7 @@ function App() {
     setTraceRun(trace.enabled?id:"");
     const stream = new EventSource("/api/runs/"+id+"/events");
     streamRef.current=stream;
+    let recovering=false;
     const pending=new Map<number,EventRow>();
     function flush() {
       if(flushTimer.current) clearTimeout(flushTimer.current);
@@ -231,9 +267,12 @@ function App() {
       setSelected(old=>old?batch.get(old.seq)??old:old);
     }
     async function recover(attempt=0) {
+      if(streamRef.current!==stream)return;
       try {
         const output:RunResult=await api("/runs/"+id+"/result");
+        if(streamRef.current!==stream)return;
         if(output.status!=="running") {
+          stream.close();
           setResult(output); setBusy(false);
           if(output.status==="interrupted") {setTab("Approvals");setView("Inspect");}
           finishNotice(output.status); return;
@@ -252,6 +291,7 @@ function App() {
       if(!flushTimer.current)flushTimer.current=setTimeout(flush,60);
       if(row.type==="result") setResult(row.data as RunResult);
       if(row.type==="trace_warning") setNotice(String(row.message));
+      if(row.type==="history_warning"||row.type==="flow_warning") setNotice(String(row.message));
       if (row.type==="end") {
         flush();
         stream.close(); setBusy(false);
@@ -259,7 +299,11 @@ function App() {
         finishNotice(row.status);
       }
     };
-    stream.onerror=()=>{flush();stream.close();setNotice("Event stream disconnected. Retrieving the final output.");void recover();};
+    stream.onerror=()=>{
+      flush();
+      setNotice("Event stream disconnected. Reconnecting and checking the run.");
+      if(!recovering){recovering=true;void recover();}
+    };
   }
   async function start() {
     try {
@@ -390,9 +434,9 @@ function App() {
           <p className="lead">{guide.about}</p></div>
           <span className={"state-pill "+(busy?"running":ready?"ready":"")}><span className="status-dot"/>{busy?"Running":ready?"Agent ready":"Setup needed"}</span>
         </div>
-        <nav className="stage-nav" aria-label="Workspace views">{(["Configure","Run","Inspect"] as const).map((v,i)=>
+        <nav className="stage-nav" aria-label="Workspace views">{(["Configure","Models","Run","History","Inspect"] as const).map((v,i)=>
           <button key={v} aria-current={view===v?"page":undefined} className={view===v?"selected":""} onClick={()=>setView(v)}>
-            <Icon name={["sliders","play","activity"][i]} size={18}/>{v}</button>)}</nav>
+            <Icon name={["sliders","cpu","play","file","activity"][i]} size={18}/>{v}</button>)}</nav>
         {notice&&<div className="notice" role="status"><Icon name="info" size={18}/><span>{notice}</span>
           <button className="icon-button" aria-label="Dismiss status" onClick={()=>setNotice("")}><Icon name="close" size={16}/></button></div>}
         {view==="Configure"&&<div className="view-content">
@@ -453,6 +497,12 @@ function App() {
             <div className="action-buttons"><button className="outline-button" disabled={busy||saving} onClick={clear}>Clear session</button>{info("clear")}
               <button className="primary" disabled={busy||saving||profileBusy} onClick={save}><Icon name="layers" size={17}/>{saving?"Building…":"Build agent"}</button>{info("build")}</div></div>
         </div>}
+        {view==="Models"&&<ModelLibrary config={config} onApply={settings=>{setConfig(c=>({...c,...settings,api_key:""}));setDirty(true);setView("Configure");}}/>}
+        {view==="History"&&<RunHistory busy={busy} onOpen={r=>{void (async()=>{try {
+          const output:RunResult=await api("/runs/"+r.id+"/result");
+          setEvents([]);setRun(r.id);setTraceRun(r.id);setThread(r.thread_id);setResult(output);setBusy(false);
+          setTab("Graph");setGraphView("live");setView("Inspect");
+        }catch(e){setNotice(String(e));}})();}}/>}
         {view==="Run"&&<div className="view-content"><section className="panel">
           {sectionHead("play","Run an experiment","Send a message to the configured agent.","run")}
           <div className="callout"><Icon name="info" size={18}/><div><strong>Suggested message</strong><p>{guide.prompt}</p></div></div>

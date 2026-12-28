@@ -2,6 +2,7 @@ import asyncio
 import uuid
 import time
 import re
+import json
 from threading import RLock
 from collections import deque
 from contextlib import nullcontext
@@ -18,6 +19,8 @@ from backend.middleware.deep_observe import runtime_context
 from backend.agents.factory import build_agent
 from backend.mcp.client import discover_tools
 
+FLOW_MAX_BYTES = 64 * 1024 * 1024
+FLOW_MAX_EVENTS = 20000
 
 def run_result(values):
     """Extract the root agent's answer without treating tool calls as final answers."""
@@ -52,6 +55,9 @@ class Run:
     flow: ExecutionFlow = field(default_factory=ExecutionFlow)
     flow_events: list = field(default_factory=list)
     lock: RLock = field(default_factory=RLock)
+    flow_bytes: int = 0
+    flow_dropped: int = 0
+    flow_stopped: bool = False
 
     def record(self, event):
         with self.lock:
@@ -65,11 +71,22 @@ class Run:
 
     def record_flow(self, kind, data, namespace=(), runtime=None):
         with self.lock:
+            if self.flow_stopped:
+                self.flow_dropped += 1
+                return None
             try:
                 row = self.flow.add(kind, data, namespace, runtime)
             except Exception:
                 self._record({"type": "flow_warning", "message": "A runtime event could not be captured."})
                 return None
+            size = len(json.dumps(row, ensure_ascii=False).encode("utf-8"))
+            if len(self.flow_events) >= FLOW_MAX_EVENTS or self.flow_bytes + size > FLOW_MAX_BYTES:
+                self.flow.rows.pop()
+                self.flow_stopped = True
+                self.flow_dropped += 1
+                self._record({"type": "flow_warning", "message": "Live graph capture reached its 20,000 event or 64 MB limit. Further events are omitted."})
+                return None
+            self.flow_bytes += size
             self.sequence += 1
             self.revision += 1
             event = {"seq": self.sequence, "revision": self.revision, "type": "flow", "data": row}
@@ -92,8 +109,9 @@ class Run:
                 context = describe_event(kind, event)
         except Exception:
             context = None  # Attribution must never interrupt an agent run.
-        self.events.append({"seq": self.sequence, "revision": self.revision, **safe_json(event),
-                            **({"context": safe_json(context)} if context else {})})
+        self.events.append({"seq": self.sequence, "revision": self.revision,
+                            **self.flow.snapshot.redact_json(safe_json(event)),
+                            **({"context": self.flow.snapshot.redact_json(safe_json(context))} if context else {})})
 
     def record_message(self, namespace, message, metadata):
         with self.lock:
@@ -162,17 +180,26 @@ class Run:
         except Exception:
             context = None
         self.revision += 1
-        row.update({**safe_json(event), "revision": self.revision})
+        row.update({**self.flow.snapshot.redact_json(safe_json(event)), "revision": self.revision})
         if context:
-            row["context"] = safe_json(context)
+            row["context"] = self.flow.snapshot.redact_json(safe_json(context))
         flow_row = stream.get("flow_row")
         if flow_row:
-            self.revision += 1
-            flow_row["revision"] = self.revision
-            flow_row["data"]["payload"] = self.flow.clean({"message": message, "metadata": stream["metadata"]})
+            revised = {**flow_row["data"],
+                       "payload": self.flow.clean({"message": message, "metadata": stream["metadata"]}),
+                       "complete": complete or not isinstance(message, BaseMessageChunk)}
             if context:
-                flow_row["data"]["context"] = self.flow.clean(context)
-            flow_row["data"]["complete"] = complete or not isinstance(message, BaseMessageChunk)
+                revised["context"] = self.flow.clean(context)
+            delta = len(json.dumps(revised, ensure_ascii=False).encode("utf-8")) - len(json.dumps(flow_row["data"], ensure_ascii=False).encode("utf-8"))
+            if self.flow_bytes + delta <= FLOW_MAX_BYTES:
+                self.revision += 1
+                flow_row["revision"] = self.revision
+                flow_row["data"].update(revised)
+                self.flow_bytes += delta
+            elif not self.flow_stopped:
+                self.flow_stopped = True
+                self.flow_dropped += 1
+                self._record({"type": "flow_warning", "message": "Live graph capture reached its 64 MB limit. Further events are omitted."})
         stream["dirty"] = False
         stream["last_publish"] = time.monotonic()
 
@@ -183,9 +210,10 @@ class Run:
         self.message_streams.clear()
 
 class Lab:
-    def __init__(self, checkpointer, store):
+    def __init__(self, checkpointer, store, history=None):
         self.checkpointer = checkpointer
         self.store = store
+        self.history = history
         self.sessions = {}
         self.runs = {}
         self.active_threads = set()
@@ -280,10 +308,16 @@ class Lab:
             if run.trace:
                 run.trace.close()
                 run.record({"type": "trace_status", "status": run.trace.status()})
-            run.result = {"status": run.status, **run_result(root_values), "error": error}
+            run.result = run.flow.snapshot.redact_json({"status": run.status, **run_result(root_values), "error": error})
+            run.result["flow_capture"] = {"complete": not run.flow_stopped, "dropped": run.flow_dropped}
             if run.status != "finished":
                 run.result["answer"] = None
                 run.result["structured"] = None
             run.record_flow("run_finished", run.result)
             run.record({"type": "result", "data": run.result})
+            if self.history:
+                try:
+                    await asyncio.to_thread(self.history.save, run, config)
+                except Exception as exc:
+                    run.record({"type": "history_warning", "message": "Could not save run history: " + type(exc).__name__})
             run.record({"type": "end", "status": run.status})

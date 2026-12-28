@@ -40,11 +40,14 @@ def instrument_middleware(instance):
                         return None
                     call = uuid4().hex
                     parent = active_boundary.get()
-                    sink({"type": "flow_boundary", "kind": "middleware_enter",
-                          "runtime_context": runtime_context(),
-                          "data": {"call_id": call, "parent_call_id": parent,
-                                   "middleware": type(owner).__name__, "hook": hook,
-                                   "input": hook_input(value)}})
+                    try:
+                        sink({"type": "flow_boundary", "kind": "middleware_enter",
+                              "runtime_context": runtime_context(),
+                              "data": {"call_id": call, "parent_call_id": parent,
+                                       "middleware": type(owner).__name__, "hook": hook,
+                                       "input": hook_input(value)}})
+                    except Exception:
+                        return None
                     return call
 
                 def leave(call, owner, result=None, error=None):
@@ -53,10 +56,13 @@ def instrument_middleware(instance):
                         if hasattr(result, "result"):
                             result = {"messages": result.result,
                                       "structured_response": getattr(result, "structured_response", None)}
-                        sink({"type": "flow_boundary", "kind": "middleware_error" if error else "middleware_exit",
-                              "runtime_context": runtime_context(),
-                              "data": {"call_id": call, "middleware": type(owner).__name__, "hook": hook,
-                                       "output": result, "error": error}})
+                        try:
+                            sink({"type": "flow_boundary", "kind": "middleware_error" if error else "middleware_exit",
+                                  "runtime_context": runtime_context(),
+                                  "data": {"call_id": call, "middleware": type(owner).__name__, "hook": hook,
+                                           "output": result, "error": error}})
+                        except Exception:
+                            pass
 
                 if inspect.iscoroutinefunction(fn):
                     @wraps(fn)

@@ -108,6 +108,7 @@ class ExecutionFlow:
                    "call_id": call_id, "tool_call_id": tool_id, "task_id": task_id,
                    "ms": round((monotonic() - self.started) * 1000, 2),
                    "parents": parents, "context": self.clean(context), "payload": self.clean(data)}
+            row = self.snapshot.redact_json(safe_json(row))
             self.rows.append(row)
             self.last[ns] = fid
             if call_id and kind in ("model_call", "tool_call", "middleware_enter"):

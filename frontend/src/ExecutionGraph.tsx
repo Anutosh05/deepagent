@@ -116,11 +116,19 @@ export function ExecutionGraph({events,run,busy,theme,onHelp,experimentsCollapse
   const [history,setHistory]=useState<FlowEvent[]>([]);
   const [categories,setCategories]=useState<string[]>(lanes),[excluded,setExcluded]=useState<string[]>([]);
   const [search,setSearch]=useState("");
+  const [minTime,setMinTime]=useState(""),[maxTime,setMaxTime]=useState("");
+  const [presetName,setPresetName]=useState("");
+  const [presets,setPresets]=useState<Record<string,{categories:string[];excluded:string[];search:string;minTime:string;maxTime:string}>>(()=>{
+    try {return JSON.parse(localStorage.getItem("deep-agents-graph-filters")||"{}");}catch{return {};}
+  });
   const deferredSearch=useDeferredValue(search.trim().toLowerCase());
   const [focus,setFocus]=useState(false);
   const [fullscreen,setFullscreen]=useState(false);
   const [fullscreenFilters,setFullscreenFilters]=useState(false);
-  const [inspectorSize,setInspectorSize]=useState(36);
+  const [inspectorSize,setInspectorSize]=useState(()=>{
+    try {const n=Number(localStorage.getItem("deep-agents-inspector-size"));return n>=25&&n<=60?n:36;}catch{return 36;}
+  });
+  const [jumpId,setJumpId]=useState("");
   const [narrow,setNarrow]=useState(()=>window.matchMedia("(max-width: 760px)").matches);
   const [inspectorCollapsed,setInspectorCollapsed]=useState(false);
   const [follow,setFollow]=useState(true);
@@ -181,6 +189,7 @@ export function ExecutionGraph({events,run,busy,theme,onHelp,experimentsCollapse
     return ()=>{document.body.style.overflow=previous;window.removeEventListener("keydown",key);};
   },[fullscreen]);
   const resizeInspector=(value:number)=>setInspectorSize(Math.max(25,Math.min(60,value)));
+  useEffect(()=>{try{localStorage.setItem("deep-agents-inspector-size",String(inspectorSize));}catch{/* Storage may be unavailable. */}},[inspectorSize]);
   const [initialized,setInitialized]=useState(false);
   useEffect(()=>{
     setHistory([]);setSelected(null);positions.current.clear();
@@ -228,8 +237,9 @@ export function ExecutionGraph({events,run,busy,theme,onHelp,experimentsCollapse
     return [...old.filter(k=>!keys.has(k)),...(enabled?[]:keys)];
   });
   const visible=useMemo(()=>rows.filter(r=>categories.includes(r.category)&&!excluded.includes(kindKey(r.category,r.kind))&&
+    (!minTime||r.ms>=Number(minTime))&&(!maxTime||r.ms<=Number(maxTime))&&
     (!deferredSearch||[r.kind,r.source,r.target,r.scope,r.node,r.trigger].join(" ").toLowerCase().includes(deferredSearch))),
-    [rows,categories,excluded,deferredSearch]);
+    [rows,categories,excluded,deferredSearch,minTime,maxTime]);
   const topologyKey=useMemo(()=>JSON.stringify([rows.map(r=>[r.id,r.parents]),visible.map(r=>r.id)]),[rows,visible]);
   const edges=useMemo(()=>{
     const shown=new Set(visible.map(r=>r.id)), byId=new Map(rows.map(r=>[r.id,r]));
@@ -327,6 +337,15 @@ export function ExecutionGraph({events,run,busy,theme,onHelp,experimentsCollapse
   const from=edge?rows.find(r=>String(r.id)===edge.source):undefined;
   const to=edge?rows.find(r=>String(r.id)===edge.target):undefined;
   const selectedIndex=current?visible.findIndex(r=>r.id===current.id):-1;
+  const stateDiff=useMemo(()=>{
+    if(!current||current.kind!=="graph_values")return null;
+    const prior=[...rows].reverse().find(r=>r.id<current.id&&r.kind==="graph_values"&&r.scope===current.scope);
+    if(!prior)return null;
+    const a=prior.payload as Record<string,unknown>, b=current.payload as Record<string,unknown>;
+    if(!a||!b||typeof a!=="object"||typeof b!=="object")return null;
+    return [...new Set([...Object.keys(a),...Object.keys(b)])].filter(k=>JSON.stringify(a[k])!==JSON.stringify(b[k]))
+      .map(k=>({field:k,before:a[k]??null,after:b[k]??null}));
+  },[current,rows]);
   const navigate=(index:number)=>{
     const r=visible[index];if(!r)return;
     setFollow(false);setSelected({node:r.id});
@@ -356,6 +375,9 @@ export function ExecutionGraph({events,run,busy,theme,onHelp,experimentsCollapse
     <p className="muted flow-description">Follow information through the runtime. Select a card or arrow to inspect its input, output and attribution.</p>
     <div className="flow-toolbar">
       <input aria-label="Search graph events" placeholder="Search events or actors" value={search} onChange={e=>setSearch(e.target.value)}/>
+      <input aria-label="Event ID" placeholder="Event ID" type="number" min="1" value={jumpId} onChange={e=>setJumpId(e.target.value)}/>
+      <button className="outline-button" disabled={!visible.some(r=>r.id===Number(jumpId))}
+        onClick={()=>navigate(visible.findIndex(r=>r.id===Number(jumpId)))}>Jump</button>
       <label><input type="checkbox" checked={follow} onChange={e=>setFollow(e.target.checked)}/> Follow live</label>
       <label><input type="checkbox" checked={allLinks} onChange={e=>setAllLinks(e.target.checked)}/> All links</label>
       {fullscreen&&<button className="outline-button" aria-expanded={fullscreenFilters}
@@ -377,6 +399,20 @@ export function ExecutionGraph({events,run,busy,theme,onHelp,experimentsCollapse
           aria-pressed={categories.includes(l)} onClick={()=>toggleCategory(l)}>
           <i style={{background:colors[l]}}/>{l} <small>{counts[l]??0}</small>
         </button>)}
+      </div>
+      <div className="flow-toolbar">
+        <label>From ms <input type="number" min="0" value={minTime} onChange={e=>setMinTime(e.target.value)}/></label>
+        <label>To ms <input type="number" min="0" value={maxTime} onChange={e=>setMaxTime(e.target.value)}/></label>
+        <input aria-label="Filter preset name" placeholder="Filter preset name" value={presetName} onChange={e=>setPresetName(e.target.value)}/>
+        <button className="outline-button" disabled={!presetName.trim()} onClick={()=>{
+          const next={...presets,[presetName.trim()]:{categories,excluded,search,minTime,maxTime}};setPresets(next);
+          try {localStorage.setItem("deep-agents-graph-filters",JSON.stringify(next));}catch{/* Storage may be unavailable. */}
+        }}>Save filters</button>
+        <select aria-label="Load filter preset" value="" onChange={e=>{const p=presets[e.target.value];if(!p)return;
+          setCategories(p.categories);setExcluded(p.excluded);setSearch(p.search);setMinTime(p.minTime);setMaxTime(p.maxTime);setPresetName(e.target.value);}}>
+          <option value="">Load filters</option>{Object.keys(presets).sort().map(n=><option key={n} value={n}>{n}</option>)}</select>
+        <button className="outline-button" disabled={!presets[presetName]} onClick={()=>{const next={...presets};delete next[presetName];setPresets(next);
+          try {localStorage.setItem("deep-agents-graph-filters",JSON.stringify(next));}catch{/* Storage may be unavailable. */}}}>Delete preset</button>
       </div>
       <details className="flow-kind-filter"><summary>Choose specific event types</summary>
         <div className="flow-kind-groups">{lanes.filter(c=>categories.includes(c)).map(c=>
@@ -425,6 +461,8 @@ export function ExecutionGraph({events,run,busy,theme,onHelp,experimentsCollapse
       {current?<><span className="eyebrow">EVENT #{current.id}</span><h3>{eventTitle(current)}</h3>
         <p><strong>{current.source}</strong> → <strong>{current.target}</strong></p><p>{current.trigger}</p>
         <p>Scope {current.scope} · Step {current.step??"unknown"} · {current.ms} ms</p>
+        {stateDiff&&<details><summary>Changes since previous state snapshot ({stateDiff.length})</summary>
+          <pre>{JSON.stringify(stateDiff,null,2)}</pre></details>}
         <PayloadView row={current}/>
         <details><summary>Runtime context and IDs</summary><pre>{JSON.stringify({...current,payload:undefined},null,2)}</pre></details>
       </>:edge?<><span className="eyebrow">CONNECTION</span><h3>#{from?.id} → #{to?.id}</h3>

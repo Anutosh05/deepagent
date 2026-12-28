@@ -18,6 +18,7 @@ from langgraph.store.memory import InMemoryStore
 from langgraph.types import Command
 from backend.config import SessionConfig, RunRequest, ResumeRequest, AgentProfileWrite
 from backend.agent_profiles import AgentProfileStore, ProfileNotFound, ProfileNameConflict
+from backend.run_history import RunHistory
 from backend.runtime import Lab
 from backend.debugging.inspectors import safe_json, source_map
 from backend.debugging.deep_trace import TraceArchive
@@ -30,10 +31,12 @@ def create_app(profile_path=None):
     async def lifespan(app):
         (ROOT / "data").mkdir(exist_ok=True)
         app.state.profiles = AgentProfileStore(profile_path or ROOT / "data" / "agent_profiles.sqlite")
+        app.state.models = AgentProfileStore(Path(profile_path).with_name("model_profiles.sqlite") if profile_path else ROOT / "data" / "model_profiles.sqlite")
+        app.state.run_history = RunHistory(Path(profile_path).with_name("run_history.sqlite") if profile_path else ROOT / "data" / "run_history.sqlite")
         async with aiosqlite.connect(str(ROOT / "data" / "checkpoints.sqlite")) as db:
             saver = AsyncSqliteSaver(db)
             await saver.setup()
-            app.state.lab = Lab(saver, InMemoryStore())
+            app.state.lab = Lab(saver, InMemoryStore(), app.state.run_history)
             yield
             tasks = [r.task for r in app.state.lab.runs.values() if r.task and not r.task.done()]
             for task in tasks:
@@ -114,6 +117,50 @@ def create_app(profile_path=None):
     def list_profiles():
         return profile_operation(app.state.profiles.list)
 
+    @app.get("/api/model-profiles")
+    def list_model_profiles():
+        return profile_operation(app.state.models.list)
+
+    @app.post("/api/model-profiles", status_code=201)
+    def create_model_profile(profile: AgentProfileWrite):
+        return profile_operation(app.state.models.save, clean_model_profile(profile))
+
+    @app.put("/api/model-profiles/{profile_id}")
+    def update_model_profile(profile_id: str, profile: AgentProfileWrite):
+        return profile_operation(app.state.models.save, clean_model_profile(profile), profile_id)
+
+    def clean_model_profile(profile):
+        fields = {"mode", "model", "azure_endpoint", "azure_deployment", "azure_api_style",
+                  "azure_auth", "azure_api_version", "azure_send_temperature", "temperature", "max_tokens"}
+        return AgentProfileWrite(name=profile.name, description=profile.description,
+                                 config=SessionConfig(**profile.config.model_dump(include=fields)))
+
+    @app.delete("/api/model-profiles/{profile_id}")
+    def delete_model_profile(profile_id: str):
+        profile_operation(app.state.models.delete, profile_id)
+        return {"ok": True}
+
+    class ModelTest(BaseModel):
+        config: SessionConfig
+        prompt: str = Field(min_length=1, max_length=20000)
+
+    @app.post("/api/model-profiles/test")
+    async def test_model(request: ModelTest):
+        from backend.models import create_model
+        import time
+        started = time.monotonic()
+        try:
+            model = create_model(request.config)
+            response = await asyncio.wait_for(model.ainvoke(request.prompt), timeout=60)
+            from backend.debugging.deep_trace import Snapshot
+            from backend.config import TraceOptions
+            key = request.config.api_key.get_secret_value() if request.config.api_key else ""
+            return Snapshot(TraceOptions(), [key]).redact_json(
+                {"content": safe_json(response.content), "usage": safe_json(getattr(response, "usage_metadata", None)),
+                 "duration_ms": round((time.monotonic() - started) * 1000)})
+        except Exception as exc:
+            raise HTTPException(400, "Model test failed: " + type(exc).__name__) from exc
+
     @app.get("/api/agent-profiles/{profile_id}")
     def get_profile(profile_id: str):
         return profile_operation(app.state.profiles.get, profile_id)
@@ -172,10 +219,12 @@ def create_app(profile_path=None):
                     pending = sorted({e["revision"]: dict(e) for e in
                                       (*run.events, *run.flow_events) if e["revision"] > cursor}.values(),
                                      key=lambda e: e["revision"])
+                    end_revision = next((e["revision"] for e in reversed(run.events)
+                                         if e.get("type") == "end"), None)
                 for event in pending:
                     cursor = event["revision"]
                     yield "id: " + str(cursor) + "\ndata: " + json.dumps(event) + "\n\n"
-                if run.status != "running" and cursor >= run.revision:
+                if end_revision is not None and cursor >= end_revision:
                     break
                 await asyncio.sleep(0.15)
         return StreamingResponse(generate(), media_type="text/event-stream",
@@ -184,13 +233,18 @@ def create_app(profile_path=None):
     @app.get("/api/runs/{rid}/flow")
     async def execution_flow(rid: str, after: int = 0, limit: int = 200):
         run = app.state.lab.runs.get(rid)
-        if not run:
-            raise HTTPException(404, "Run not found")
         if after < 0 or not 1 <= limit <= 500:
             raise HTTPException(400, "Invalid flow page")
+        if not run:
+            archived = await asyncio.to_thread(app.state.run_history.get, rid)
+            if not archived:
+                raise HTTPException(404, "Run not found")
+            page = await asyncio.to_thread(app.state.run_history.page, rid, after, limit)
+            return {**page, "status": archived["status"]}
         with run.lock:
-            rows = [e["data"] for e in run.flow_events if e["data"]["id"] > after]
-            page = rows[:limit]
+            # Flow IDs are contiguous and start at one.
+            rows = run.flow_events[after:after + limit + 1]
+            page = [e["data"] for e in rows[:limit]]
             return {"events": page, "next_after": page[-1]["id"] if page else after,
                     "has_more": len(rows) > limit, "status": run.status}
 
@@ -198,8 +252,53 @@ def create_app(profile_path=None):
     async def result(rid: str):
         run = app.state.lab.runs.get(rid)
         if not run:
-            raise HTTPException(404, "Run not found")
+            archived = await asyncio.to_thread(app.state.run_history.get, rid)
+            if not archived:
+                raise HTTPException(404, "Run not found")
+            return archived["result"]
         return run.result or {"status": run.status, "answer": None, "structured": None, "tools": [], "error": None}
+
+    @app.get("/api/run-history")
+    async def run_history():
+        return await asyncio.to_thread(app.state.run_history.list)
+
+    @app.get("/api/run-history/{rid}")
+    async def run_history_detail(rid: str):
+        row = await asyncio.to_thread(app.state.run_history.get, rid)
+        if row is None:
+            raise HTTPException(404, "Run not found")
+        return row
+
+    @app.get("/api/run-history/{rid}/download")
+    async def download_run_history(rid: str):
+        if not re.fullmatch(r"[0-9a-f]{32}", rid):
+            raise HTTPException(404, "Run not found")
+        row = await asyncio.to_thread(app.state.run_history.get, rid)
+        if row is None:
+            raise HTTPException(404, "Run not found")
+        async def export():
+            yield '{"version":1,"run":' + json.dumps(row) + ',"events":['
+            cursor, first = 0, True
+            while True:
+                page = await asyncio.to_thread(app.state.run_history.page, rid, cursor, 200)
+                for event in page["events"]:
+                    yield ("" if first else ",") + json.dumps(event)
+                    first = False
+                cursor = page["next_after"]
+                if not page["has_more"]:
+                    break
+            yield "]}"
+        return StreamingResponse(export(), media_type="application/json",
+                                 headers={"Content-Disposition": f'attachment; filename="run-{rid}.json"'})
+
+    @app.delete("/api/run-history/{rid}")
+    async def delete_run_history(rid: str):
+        active = app.state.lab.runs.get(rid)
+        if active and active.status == "running":
+            raise HTTPException(409, "Cannot delete an active run")
+        if not await asyncio.to_thread(app.state.run_history.delete, rid):
+            raise HTTPException(404, "Run not found")
+        return {"ok": True}
 
     @app.post("/api/runs/{rid}/cancel")
     async def cancel(rid: str):

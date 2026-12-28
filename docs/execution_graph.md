@@ -74,10 +74,18 @@ Exports can contain sensitive prompts, tool results and state. Known credential
 fields and configured provider keys are redacted in flow snapshots. Review
 exports before sharing them.
 
-Flow data is held in process memory for the lifetime of the backend. Restarting
-the backend removes live graph recordings. Snapshots have depth, item, string
+Completed runs and their flow events are saved in `data/run_history.sqlite`.
+Open the History tab to reopen or delete a saved run. History stores captured
+prompts and output locally and has no automatic retention limit. Deleting a
+saved run does not delete its checkpoint thread. If the backend stops during
+execution, the unfinished run may be absent from history.
+Snapshots have depth, item, string
 and node-budget limits and mark truncated values. Large runs can consume
 significant memory. Use Deep trace for a separate on-disk trace when needed.
+Live graph capture stops at 20,000 events or 64 MB of serialized event data.
+The dashboard shows a warning and the run result reports omitted events.
+History exports are available in the History view and can contain prompts and
+tool output. Review exports before sharing.
 
 ## API and implementation
 
